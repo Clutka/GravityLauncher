@@ -61,7 +61,7 @@ class GravityHook : IXposedHookLoadPackage {
         val v: View, val nd: RenderNode, val a0: Float, val v0: Int, val sx: Float, val sy: Float,
         var x: Float = 0f, var y: Float = 0f, var vx: Float = 0f, var vy: Float = 0f,
         var r: Float = 0f, var vr: Float = 0f, var rx: Float = 0f, var ry: Float = 0f, var rr: Float = 0f,
-        val rf: Float, val gm: Float, val bnc: Float, val air: Float, val frc: Float, val invM: Float,
+        val rf: Float, val gm: Float, val bnc: Float, val air: Float, val frc: Float, val rd: Float,
         val bx: Float, val by: Float, val w: Float, val h: Float
     )
 
@@ -194,54 +194,21 @@ class GravityHook : IXposedHookLoadPackage {
             if (fDead()) { clean(); return }
             try {
                 val rdt = if (lFr == 0L) 0.0083f else ((ns - lFr) / 1e9f).coerceIn(0.001f, 0.033f)
-                lFr = ns; val dt = rdt * 2f; val fs = rdt * 60f; val rd = 0.97f.pow(fs)
+                lFr = ns; val dt = rdt * 2f; val fs = rdt * 60f
                 val gx = ax * 260f * dt; val gy = ay * 260f * dt; val n = items.size
                 for (i in 0 until n) {
                     val m = items[i]; if (m.v.alpha != 0f || m.v.visibility != INV) hide(m)
                     if (m === drag) continue
                     val dmp = m.air.pow(fs)
                     m.vx = (m.vx + gx * m.gm) * dmp; m.vy = (m.vy + gy * m.gm) * dmp
-                    m.x += m.vx * dt; m.y += m.vy * dt; m.r += m.vr * dt; m.vr *= rd
-                }
-                for (i in 0 until n) {
-                    val a = items[i]
-                    for (j in i + 1 until n) {
-                        val b = items[j]
-                        val dx = (b.bx + b.x + b.w * 0.5f) - (a.bx + a.x + a.w * 0.5f)
-                        val dy = (b.by + b.y + b.h * 0.5f) - (a.by + a.y + a.h * 0.5f)
-                        val ox = (a.w + b.w) * 0.43f - abs(dx); val oy = (a.h + b.h) * 0.43f - abs(dy)
-                        if (ox <= 0f || oy <= 0f) continue
-                        val wa = if (a === drag) 0f else a.invM; val wb = if (b === drag) 0f else b.invM
-                        val ws = wa + wb; if (ws <= 0f) continue
-                        val ra = wa / ws; val rb = wb / ws; val rs = (a.bnc + b.bnc) * 0.38f
-                        if (ox < oy) {
-                            val s = if (dx == 0f) 1f else sign(dx); val p = ox * 0.85f
-                            a.x -= s * p * ra; b.x += s * p * rb; val rv = (b.vx - a.vx) * s
-                            if (rv < 0f) {
-                                val imp = -(1f + if (rv < -45f) rs else 0f) * rv
-                                a.vx -= s * imp * ra; b.vx += s * imp * rb
-                                val t = (b.vy - a.vy) * 0.14f; a.vr += t * a.rf * s; b.vr -= t * b.rf * s
-                            }
-                        } else {
-                            val s = if (dy == 0f) 1f else sign(dy); val p = oy * 0.85f
-                            a.y -= s * p * ra; b.y += s * p * rb; val rv = (b.vy - a.vy) * s
-                            if (rv < 0f) {
-                                val imp = -(1f + if (rv < -45f) rs else 0f) * rv
-                                a.vy -= s * imp * ra; b.vy += s * imp * rb
-                                val t = (b.vx - a.vx) * 0.14f; a.vr -= t * a.rf * s; b.vr += t * b.rf * s
-                            }
-                        }
-                    }
-                }
-                for (i in 0 until n) {
-                    val m = items[i]; if (m === drag) continue
+                    m.x += m.vx * dt; m.y += m.vy * dt; m.r += m.vr * dt; m.vr *= m.rd.pow(fs)
                     val wx = m.bx + m.x; val wy = m.by + m.y; val mx = (sw - m.w).coerceAtLeast(0f)
                     if (mx <= 0f) { m.x = 0f; m.vx = 0f }
                     else if (wx < 0f) { m.x = -m.bx; hap(abs(m.vx)); m.vx = abs(m.vx) * m.bnc; m.vr += m.vy * m.rf }
                     else if (wx > mx) { m.x = mx - m.bx; hap(abs(m.vx)); m.vx = -abs(m.vx) * m.bnc; m.vr -= m.vy * m.rf }
                     val my = (botB - m.h).coerceAtLeast(topB)
                     if (my <= topB) { m.y = topB - m.by; m.vy = 0f }
-                    else if (wy < topB) { m.y = topB - m.by; hap(abs(m.vy)); m.vy = abs(m.vy) * m.bnc }
+                    else if (wy < topB) { m.y = topB - m.by; hap(abs(m.vy)); m.vy = abs(m.vy) * m.bnc; m.vr -= m.vx * m.rf * 0.5f }
                     else if (wy > my) { m.y = my - m.by; hap(abs(m.vy)); m.vy = -abs(m.vy) * m.bnc; m.vx *= m.frc.pow(fs); m.vr += m.vx * m.rf * 0.8f }
                 }
                 ok { mVel?.invoke(o, 2500f) }; o.invalidate(); ch.postFrameCallback(this)
@@ -380,10 +347,13 @@ class GravityHook : IXposedHookLoadPackage {
                 if (isW || isF || isT || isG || isI) {
                     val nd = rec(v) ?: return; val lg = !fitI || isW || isF
                     items.add(It(v, nd, v.alpha, v.visibility, sx, sy,
-                        vx = rn(-550f, 550f), vy = rn(-420f, 120f), vr = rn(-1f, 1f) * if (lg) 65f else 220f,
-                        rf = (if (lg) 0.012f else 0.05f) * rn(0.65f, 1.45f),
-                        gm = rn(0.72f, 1.32f), bnc = if (lg) rn(0.32f, 0.52f) else rn(0.42f, 0.78f),
-                        air = rn(0.974f, 0.992f), frc = rn(0.78f, 0.95f), invM = if (lg) 0.25f else 1f / rn(0.75f, 1.35f),
+                        vx = rn(-850f, 850f), vy = rn(-650f, 250f), vr = rn(-1f, 1f) * if (lg) 120f else 360f,
+                        rf = (if (lg) 0.018f else 0.065f) * rn(0.4f, 1.9f),
+                        gm = rn(0.45f, 1.65f),
+                        bnc = if (lg) rn(0.25f, 0.68f) else rn(0.30f, 0.88f),
+                        air = rn(0.955f, 0.996f),
+                        frc = rn(0.65f, 0.97f),
+                        rd = rn(0.94f, 0.992f),
                         bx = (l[0] - rl[0]).toFloat(), by = (l[1] - rl[1]).toFloat(), w = vw, h = vh))
                     return
                 }
