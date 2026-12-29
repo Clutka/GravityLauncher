@@ -27,7 +27,7 @@ class GravityHook : IXposedHookLoadPackage {
     private var accelX = 0f
     private var accelY = 9.8f
 
-    private val handler = Handler(Looper.getMainLooper())
+    private val handler by lazy { Handler(Looper.getMainLooper()) }
     private val physicsItems = mutableListOf<PhysicsItem>()
     private var screenWidth = 1080f
     private var screenHeight = 2400f
