@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -36,9 +39,15 @@ jobs:
           fi
           cp "$APK_PATH" out/GravityLauncher-v1.0-release.apk
 
-      - name: Upload Release APK
+      - name: Upload Release APK to artifact
         uses: actions/upload-artifact@v4
         with:
           name: GravityLauncher-Release
           path: out/GravityLauncher-v1.0-release.apk
           if-no-files-found: error
+
+      - name: Attach APK to Release v1.0
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0
+          files: out/GravityLauncher-v1.0-release.apk
