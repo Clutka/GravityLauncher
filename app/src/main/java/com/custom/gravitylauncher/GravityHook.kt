@@ -99,7 +99,7 @@ class GravityHook : IXposedHookLoadPackage {
         val sn = a.javaClass.simpleName
         return homeActs.isEmpty() &&
             (sn.contains("Launcher", true) || sn.contains("Home", true)) &&
-            !cls.has("Settings|Picker|Preview|Wallpaper|Widget|Dialog|Search|Theme|Permission|AppInfo|Customize|Edit")
+            !cls.has("Settings|Picker|Preview|Wallpaper|Widget|Dialog|Search|Theme|Permission|AppInfo|Customize|Edit|Backup|Store")
     }
 
     fun desk(): Boolean {
@@ -152,6 +152,10 @@ class GravityHook : IXposedHookLoadPackage {
 
     inner class Ov(c: Context) : View(c) {
         init { isClickable = false; isFocusable = false; translationZ = 9999f; elevation = 9999f; setWillNotDraw(false) }
+        override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+            super.onSizeChanged(w, h, ow, oh)
+            if (ow > 0 && oh > 0 && (w != ow || h != oh) && (on || retA != null)) clean()
+        }
         override fun onDraw(c: Canvas) {
             if (sdk < 29 || !c.isHardwareAccelerated) return
             mVel?.let { ok { it.invoke(this, velObj) } }
@@ -469,7 +473,7 @@ class GravityHook : IXposedHookLoadPackage {
     fun findF(v: View): ViewGroup? {
         if (v === ov || v.visibility != VIS || v.alpha < 0.1f) return null
         val c = v.javaClass.name
-        if (c.has("Workspace|Hotseat|AllApps|Recents|FolderIcon|ShortcutAndWidget|Taskbar|Drawer")) return null
+        if (c.has("Workspace|Hotseat|AllApps|AppsView|Recents|FolderIcon|ShortcutAndWidget|Taskbar|Drawer|MinusOne|Finder")) return null
         if (v is ViewGroup) {
             val tn = v.tag?.javaClass?.name ?: ""
             if ((c.has("Folder") || tn.has("Folder")) &&
@@ -544,7 +548,7 @@ class GravityHook : IXposedHookLoadPackage {
     fun col(v: View, rl: IntArray, inF: Boolean) {
         if (v === ov || v.visibility != VIS || v.alpha < 0.1f) return
         val c = v.javaClass.name
-        if (c.has("AllApps|Recents|Drawer|PageIndicator|Scrim|ResizeFrame|DragOutline|DropTarget|StatusBar|NavigationBar|PopupContainer|Taskbar|Overview")) return
+        if (c.has("AllApps|AppsView|Recents|Drawer|PageIndicator|Scrim|ResizeFrame|DragOutline|DropTarget|StatusBar|NavigationBar|PopupContainer|Taskbar|Overview|MinusOne|Finder|Feed|Assistant")) return
         val w = v.width.toFloat(); val h = v.height.toFloat()
         val skip = v is EditText ||
             c.end("Workspace|Hotseat|DragLayer|CellLayout|PagedView|LauncherRootView|RecyclerView|GridView|ViewPager|ViewPager2|ScrollView|HorizontalScrollView|GridLayout") ||
@@ -562,12 +566,12 @@ class GravityHook : IXposedHookLoadPackage {
                 val isG = (pn.has("ShortcutAndWidget|CellLayout|Hotseat|Dock|FolderGrid|IconGrid") ||
                     lp.has("CellLayout|Hotseat|Workspace") ||
                     (inF && pn.has("RecyclerView|GridView|GridLayout"))) && (isW || (vw < sw * 0.96f && vh < sh * 0.72f))
-                val isF = !inF && (c.has("FolderIcon|LargeFolder|BigFolder|SuperFolder") || (isG && c.has("Folder")))
+                val isF = !inF && (c.has("FolderIcon|FolderIconView|LargeFolder|BigFolder|SuperFolder") || (isG && c.has("Folder")))
                 val isT = if (inF) tn.has("ItemInfo|AppInfo|ShortcutInfo|WorkspaceItem|IconInfo|LauncherItem") && !tn.has("Folder")
                 else ((tn.has("ItemInfo|AppInfo|ShortcutInfo|WorkspaceItem|Widget|CardInfo|Seedling|IconInfo|LauncherItem") && !tn.has("Folder")) || (isG && tn.has("Folder")))
                 val isTitle = inF && !isT && !isG && v is TextView && vh < vw * 0.75f
                 val clk = v.isClickable || v.hasOnClickListeners()
-                val isI = fitI && !isTitle && clk && (v is TextView || v is ImageView || c.has("Bubble|Icon|Shortcut|Tile") || (v is ViewGroup && v.childCount in 1..8 && hasVisual(v)))
+                val isI = fitI && !isTitle && clk && (v is TextView || v is ImageView || c.has("Bubble|Icon|Shortcut|Tile|AppItem") || (v is ViewGroup && v.childCount in 1..8 && hasVisual(v)))
                 if (isW || isF || isT || isG || isI) {
                     val bx = (l[0] - rl[0]).toFloat(); val by = (l[1] - rl[1]).toFloat()
                     val nd = rec(v, sx, sy, bx, by) ?: return; val lg = !fitI || isW || isF
