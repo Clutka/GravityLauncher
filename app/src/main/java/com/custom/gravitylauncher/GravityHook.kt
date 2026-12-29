@@ -2,11 +2,13 @@ package com.custom.gravitylauncher
 
 import android.animation.*
 import android.app.Activity
+import android.app.KeyguardManager
 import android.appwidget.AppWidgetHostView
 import android.content.Context
 import android.graphics.*
 import android.hardware.*
 import android.os.Build
+import android.os.PowerManager
 import android.view.*
 import android.view.HapticFeedbackConstants as H
 import android.view.MotionEvent as M
@@ -17,13 +19,15 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage
 import kotlin.math.*
 
 class GravityHook : IXposedHookLoadPackage {
-  private var act: Activity? = null; private var sm: SensorManager? = null
+  private var act: Activity? = null; private var hDec: View? = null
+  private var sm: SensorManager? = null; private var km: KeyguardManager? = null; private var pm: PowerManager? = null
   private var ov: Ov? = null; private var fRoot: View? = null
   private var retA: ValueAnimator? = null; private var drag: It? = null; private var vt: VelocityTracker? = null
   private val items = mutableListOf<It>()
-  private var on = false; private var pau = false; private var run = false; private var bst = false; private var drg = false
-  private var oHz = 0f; private var oMode = 0
-  private var lShk = 0L; private var lHap = 0L; private var lFr = 0L; private var dT = 0L
+  private var on = false; private var pau = true; private var topR = false; private var wFoc = false
+  private var reg = false; private var run = false; private var bst = false; private var drg = false
+  private var oHz = 0f; private var oMode = 0; private var hits = 0
+  private var lShk = 0L; private var lHit = 0L; private var focT = 0L; private var lHap = 0L; private var lFr = 0L; private var dT = 0L
   private var ax = 0f; private var ay = 9.8f; private var gx0 = 0f; private var gy0 = 0f; private var dx0 = 0f; private var dy0 = 0f
   private var sw = 1080f; private var sh = 2400f; private var topB = 110f; private var botB = 2340f
 
@@ -40,10 +44,18 @@ class GravityHook : IXposedHookLoadPackage {
   private fun String.has(vararg k: String) = k.any { contains(it, true) }
   private fun String.end(vararg k: String) = k.any { endsWith(it) }
   private fun isL(a: Activity) = a.javaClass.name == "com.android.launcher.Launcher" || a.javaClass.simpleName == "Launcher"
-  private fun desk() = !pau && act?.hasWindowFocus() == true
   private fun vib(v: View?, c: Int) { v?.performHapticFeedback(c, H.FLAG_IGNORE_VIEW_SETTING) }
   private fun hide(m: It) { m.v.alpha = 0f; m.v.visibility = View.INVISIBLE }
   private fun fDead() = fRoot?.let { !it.isAttachedToWindow || it.visibility != View.VISIBLE || it.alpha < 0.1f } == true
+
+  private fun desk(): Boolean {
+    val a = act ?: return false
+    if (pau || !topR || !wFoc || !a.hasWindowFocus()) return false
+    val d = a.window?.decorView ?: return false
+    if (!d.isAttachedToWindow || d.visibility != View.VISIBLE || d.windowVisibility != View.VISIBLE) return false
+    if (km?.isKeyguardLocked == true || pm?.isInteractive == false) return false
+    return true
+  }
 
   private data class It(
     val v: View, val nd: RenderNode, val a0: Float, val v0: Int, val sx: Float, val sy: Float,
@@ -107,11 +119,15 @@ class GravityHook : IXposedHookLoadPackage {
 
   private val sL = object : SensorEventListener {
     override fun onSensorChanged(e: SensorEvent) {
-      if (!desk()) return
+      if (!desk()) { hits = 0; sm?.unregisterListener(this); reg = false; return }
       val x = e.values[0]; val y = e.values[1]; val z = e.values[2]
       ax += (-x - ax) * 0.22f; ay += (y - ay) * 0.22f
-      val t = now()
-      if (x * x + y * y + z * z > 484f && t - lShk > 1200) { lShk = t; act?.let { tog(it) } }
+      if (x * x + y * y + z * z > 500f) {
+        val t = now()
+        if (t - lHit > 250L) hits = 0
+        lHit = t; hits++
+        if (hits >= 2 && t - lShk > 1200L && t - focT > 700L) { hits = 0; lShk = t; act?.let { tog(it) } }
+      }
     }
     override fun onAccuracyChanged(s: Sensor?, a: Int) {}
   }
@@ -181,9 +197,8 @@ class GravityHook : IXposedHookLoadPackage {
   private val fCb = object : Choreographer.FrameCallback {
     override fun doFrame(ns: Long) {
       val o = ov
-      if (!on || pau || act == null || o == null) { run = false; return }
+      if (!on || !desk() || o == null) { run = false; return }
       if (fDead()) { clean(); return }
-      if (act?.hasWindowFocus() != true) { lFr = 0L; ch.postFrameCallback(this); return }
       try {
         val rdt = if (lFr == 0L) 0.0083f else ((ns - lFr) / 1e9f).coerceIn(0.001f, 0.033f)
         lFr = ns; val dt = rdt * 2f; val fs = rdt * 60f
@@ -212,13 +227,22 @@ class GravityHook : IXposedHookLoadPackage {
   private fun startL() { if (!run) { run = true; lFr = 0L; ch.removeFrameCallback(fCb); ch.postFrameCallback(fCb) } }
   private fun stopL() { run = false; lFr = 0L; ok { ch.removeFrameCallback(fCb) } }
 
-  private fun resumeOv(a: Activity) {
-    val d = a.window?.decorView as? ViewGroup ?: return
-    if (on && ov != null) {
-      if (fDead()) { clean(); return }
-      if (ov?.parent !== d) { (ov?.parent as? ViewGroup)?.removeView(ov); d.addView(ov, ViewGroup.LayoutParams(-1, -1)) }
-      for (m in items) hide(m)
-      ov?.bringToFront(); ov?.invalidate(); bHz(a); startL()
+  private fun sync(a: Activity) {
+    if (desk()) {
+      if (!reg) {
+        sm?.unregisterListener(sL)
+        sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { sm?.registerListener(sL, it, 8333); reg = true }
+      }
+      val d = a.window?.decorView as? ViewGroup
+      if (on && ov != null && d != null) {
+        if (fDead()) { clean(); return }
+        if (ov?.parent !== d) { (ov?.parent as? ViewGroup)?.removeView(ov); d.addView(ov, ViewGroup.LayoutParams(-1, -1)) }
+        for (i in 0 until items.size) hide(items[i])
+        ov?.bringToFront(); ov?.invalidate(); bHz(a); startL()
+      }
+    } else {
+      clrD(); stopL(); rHz(a); hits = 0
+      sm?.unregisterListener(sL); reg = false
     }
   }
 
@@ -229,42 +253,55 @@ class GravityHook : IXposedHookLoadPackage {
       override fun afterHookedMethod(p: MethodHookParam) = ok {
         val a = p.thisObject as Activity
         if (isL(a)) {
-          act = a; pau = false
+          val wasP = pau; act = a; pau = false; topR = true; wFoc = a.hasWindowFocus()
+          if (wasP || wFoc) focT = now()
           val d = a.window?.decorView as? ViewGroup; val dm = a.resources.displayMetrics
           sw = if (d != null && d.width > 0) d.width.toFloat() else dm.widthPixels.toFloat()
           sh = if (d != null && d.height > 0) d.height.toFloat() else dm.heightPixels.toFloat()
-          if (sm == null) sm = a.applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-          sm?.unregisterListener(sL); sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { sm?.registerListener(sL, it, 8333) }
-          resumeOv(a)
+          val ctx = a.applicationContext
+          if (sm == null) sm = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+          if (km == null) km = ctx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+          if (pm == null) pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+          if (d != null && d !== hDec) {
+            hDec = d
+            d.viewTreeObserver.addOnWindowFocusChangeListener { f -> ok { wFoc = f; if (f) focT = now(); act?.let { sync(it) } } }
+          }
+          sync(a)
         }
       }
     })
+    ok {
+      hk("onTopResumedActivityChanged", Boolean::class.java, object : XC_MethodHook() {
+        override fun afterHookedMethod(p: MethodHookParam) = ok {
+          val a = p.thisObject as Activity
+          if (isL(a)) { act = a; topR = p.args[0] as Boolean; if (topR) focT = now(); sync(a) }
+        }
+      })
+    }
     hk("onWindowFocusChanged", Boolean::class.java, object : XC_MethodHook() {
       override fun afterHookedMethod(p: MethodHookParam) = ok {
         val a = p.thisObject as Activity
-        if (isL(a)) {
-          act = a
-          if ((p.args[0] as Boolean) && !pau) resumeOv(a) else { clrD(); rHz(a) }
-        }
+        if (isL(a)) { act = a; wFoc = p.args[0] as Boolean; if (wFoc) focT = now(); sync(a) }
       }
     })
-    hk("onPause", object : XC_MethodHook() {
+    val off = object : XC_MethodHook() {
       override fun afterHookedMethod(p: MethodHookParam) = ok {
         val a = p.thisObject as Activity
-        if (a == act) { pau = true; clrD(); stopL(); rHz(a); sm?.unregisterListener(sL) }
+        if (a == act) { pau = true; topR = false; wFoc = false; sync(a) }
       }
-    })
+    }
+    hk("onPause", off); hk("onStop", off)
     hk("onDestroy", object : XC_MethodHook() {
       override fun afterHookedMethod(p: MethodHookParam) = ok {
         val a = p.thisObject as Activity
-        if (a == act) { clean(); sm?.unregisterListener(sL); act = null }
+        if (a == act) { clean(); sm?.unregisterListener(sL); reg = false; act = null; hDec = null }
       }
     })
   }
 
   private fun tog(a: Activity) = a.runOnUiThread {
     ok {
-      if (act != a || !desk()) return@ok
+      if (act != a || !desk() || now() - focT < 700L) return@ok
       if (on) { vib(a.window?.decorView, H.LONG_PRESS); reset(true) }
       else if (go(a)) { vib(a.window?.decorView, H.LONG_PRESS) }
     }
@@ -288,7 +325,7 @@ class GravityHook : IXposedHookLoadPackage {
   }
 
   private fun go(a: Activity): Boolean {
-    if (Build.VERSION.SDK_INT < 29) return false
+    if (Build.VERSION.SDK_INT < 29 || !desk()) return false
     val root = a.window?.decorView as? ViewGroup ?: return false
     clean()
     if (root.width > 0 && root.height > 0) { sw = root.width.toFloat(); sh = root.height.toFloat() }
@@ -302,7 +339,7 @@ class GravityHook : IXposedHookLoadPackage {
     topB = minT.coerceAtLeast(0f); botB = maxB.coerceAtMost(sh)
     val o = Ov(a); root.addView(o, ViewGroup.LayoutParams(-1, -1)); o.bringToFront(); ov = o
     for (m in items) hide(m)
-    bHz(a); on = true; pau = false; startL(); return true
+    bHz(a); on = true; startL(); return true
   }
 
   private fun reset(anim: Boolean) {
@@ -345,19 +382,4 @@ class GravityHook : IXposedHookLoadPackage {
         val isT = if (inF) tn.has("ItemInfo", "AppInfo", "ShortcutInfo", "WorkspaceItem") && !tn.has("Folder")
           else ((tn.has("ItemInfo", "AppInfo", "ShortcutInfo", "Widget", "CardInfo", "Seedling") && !tn.has("Folder")) || (isG && tn.has("Folder")))
         val isTitle = inF && !isT && !isG && v is TextView && vh < vw * 0.75f
-        val isI = fitI && !isTitle && v.isClickable && (v is TextView || v is ImageView || c.has("Bubble", "Icon"))
-        if (isW || isF || isT || isG || isI) {
-          val nd = rec(v) ?: return
-          val lg = !fitI || isW || isF
-          items.add(It(v, nd, v.alpha, v.visibility, sx, sy,
-            vx = ((Math.random() - 0.5) * 400).toFloat(), vy = (Math.random() * -250).toFloat(),
-            vr = ((Math.random() - 0.5) * 180 * if (lg) 0.3f else 1f).toFloat(), rf = if (lg) 0.012f else 0.05f,
-            bx = (l[0] - rl[0]).toFloat(), by = (l[1] - rl[1]).toFloat(), w = vw, h = vh))
-          return
-        }
-      }
-    }
-    if (v is ViewGroup) for (i in 0 until v.childCount) col(v.getChildAt(i), rl, inF)
-  }
-}
-// END
+        val isI = fitI && !isTitle && v.isClickable && (v is TextView 
