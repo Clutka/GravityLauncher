@@ -44,6 +44,7 @@ class GravityHook : IXposedHookLoadPackage {
 
     @Volatile var on = false; @Volatile var pau = true
     @Volatile var locked = false; @Volatile var screenOn = true
+    @Volatile var rot = Surface.ROTATION_0
     @Volatile var ax = 0f; @Volatile var ay = 9.8f
     @Volatile var focT = 0L; @Volatile var hits = 0
 
@@ -76,6 +77,10 @@ class GravityHook : IXposedHookLoadPackage {
     fun hide(m: It) { m.v.alpha = 0f; m.v.visibility = INV }
     fun fDead() = fRoot?.let { !it.isAttachedToWindow || it.visibility != VIS || it.alpha < 0.1f } == true
     fun updSys() { locked = km?.isKeyguardLocked == true; screenOn = pm?.isInteractive != false }
+    fun updRot(a: Activity) = ok {
+        val d = if (sdk >= 30) a.display else a.windowManager.defaultDisplay
+        if (d != null) rot = d.rotation
+    }
 
     fun isL(a: Activity): Boolean {
         val pkg = a.packageName ?: return false
@@ -213,7 +218,14 @@ class GravityHook : IXposedHookLoadPackage {
         override fun onSensorChanged(e: SensorEvent) {
             if (pau || locked || !screenOn) { hits = 0; return }
             val x = e.values[0]; val y = e.values[1]; val z = e.values[2]
-            ax += (-x - ax) * 0.30f; ay += (y - ay) * 0.30f
+            val sx: Float; val sy: Float
+            when (rot) {
+                Surface.ROTATION_90 -> { sx = y; sy = x }
+                Surface.ROTATION_180 -> { sx = x; sy = -y }
+                Surface.ROTATION_270 -> { sx = -y; sy = -x }
+                else -> { sx = -x; sy = y }
+            }
+            ax += (sx - ax) * 0.30f; ay += (sy - ay) * 0.30f
             if (x * x + y * y + z * z > 340f) {
                 val t = now(); if (t - lHit > 300L) hits = 0; lHit = t; hits++
                 if (hits >= 2 && t - lShk > 1000L && t - focT > 650L) {
@@ -367,6 +379,7 @@ class GravityHook : IXposedHookLoadPackage {
 
     fun sync(a: Activity) {
         if (desk()) {
+            updRot(a)
             if (!reg) {
                 reg = regSensor()
                 if (!reg) log("sensor register failed")
@@ -394,7 +407,7 @@ class GravityHook : IXposedHookLoadPackage {
         if (sm == null) sm = c.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         if (km == null) km = c.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         if (pm == null) pm = c.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        updSys()
+        updSys(); updRot(a)
         if (!brReg) ok {
             val f = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
@@ -442,6 +455,14 @@ class GravityHook : IXposedHookLoadPackage {
         hkI("callActivityOnPause", ::onActPause)
         hkI("callActivityOnStop", ::onActPause)
         hkI("callActivityOnDestroy", ::onActDestroy)
+        ok {
+            XH.findAndHookMethod(Instrumentation::class.java, "callActivityOnNewIntent", Activity::class.java, Intent::class.java, object : XC_MethodHook() {
+                override fun afterHookedMethod(p: MethodHookParam) = ok {
+                    val a = p.args[0] as? Activity
+                    if (a === act && on) a?.runOnUiThread { ok { if (on) reset(true) } }
+                }
+            })
+        }
         ok {
             XH.findAndHookMethod(Activity::class.java, "onWindowFocusChanged", bc, object : XC_MethodHook() {
                 override fun afterHookedMethod(p: MethodHookParam) = ok {
@@ -491,11 +512,13 @@ class GravityHook : IXposedHookLoadPackage {
         if (sdk < 29 || !desk()) return false
         val root = a.window?.decorView as? ViewGroup ?: return false
         clean()
+        updRot(a)
         if (root.width > 0 && root.height > 0) { sw = root.width.toFloat(); sh = root.height.toFloat() }
         val rl = IntArray(2); root.getLocationOnScreen(rl)
         val of = findF(root)
-        if (of != null) { col(of, rl, true); if (items.isNotEmpty()) fRoot = of }
-        if (items.isEmpty()) col(root, rl, false)
+        if (of != null) { col(of, rl, true, false); if (items.isNotEmpty()) fRoot = of }
+        if (items.isEmpty()) col(root, rl, false, false)
+        if (items.isEmpty()) col(root, rl, false, true)
         if (items.isEmpty()) return false
         var minT = 110f; var maxB = sh - 60f
         for (m in items) { if (m.by < minT) minT = m.by; if (m.by + m.h > maxB) maxB = m.by + m.h }
@@ -503,7 +526,7 @@ class GravityHook : IXposedHookLoadPackage {
         val o = Ov(a); root.addView(o, ViewGroup.LayoutParams(-1, -1)); o.bringToFront(); ov = o
         for (m in items) hide(m)
         hz(a, true); on = true; startL()
-        log("go() active: ${items.size} items (folder=${fRoot != null}, hz=$curHz)")
+        log("go() active: ${items.size} items (folder=${fRoot != null}, hz=$curHz, rot=$rot)")
         return true
     }
 
@@ -545,7 +568,7 @@ class GravityHook : IXposedHookLoadPackage {
         return false
     }
 
-    fun col(v: View, rl: IntArray, inF: Boolean) {
+    fun col(v: View, rl: IntArray, inF: Boolean, relaxed: Boolean) {
         if (v === ov || v.visibility != VIS || v.alpha < 0.1f) return
         val c = v.javaClass.name
         if (c.has("AllApps|AppsView|Recents|Drawer|PageIndicator|Scrim|ResizeFrame|DragOutline|DropTarget|StatusBar|NavigationBar|PopupContainer|Taskbar|Overview|MinusOne|Finder|Feed|Assistant")) return
@@ -572,7 +595,8 @@ class GravityHook : IXposedHookLoadPackage {
                 val isTitle = inF && !isT && !isG && v is TextView && vh < vw * 0.75f
                 val clk = v.isClickable || v.hasOnClickListeners()
                 val isI = fitI && !isTitle && clk && (v is TextView || v is ImageView || c.has("Bubble|Icon|Shortcut|Tile|AppItem") || (v is ViewGroup && v.childCount in 1..8 && hasVisual(v)))
-                if (isW || isF || isT || isG || isI) {
+                val isFallback = relaxed && fitI && (clk || v is ImageView || v is TextView) && hasVisual(v)
+                if (isW || isF || isT || isG || isI || isFallback) {
                     val bx = (l[0] - rl[0]).toFloat(); val by = (l[1] - rl[1]).toFloat()
                     val nd = rec(v, sx, sy, bx, by) ?: return; val lg = !fitI || isW || isF
                     val isFld = isF || (!inF && tn.has("Folder"))
@@ -589,6 +613,6 @@ class GravityHook : IXposedHookLoadPackage {
                 }
             }
         }
-        if (v is ViewGroup) for (i in 0 until v.childCount) col(v.getChildAt(i), rl, inF)
+        if (v is ViewGroup) for (i in 0 until v.childCount) col(v.getChildAt(i), rl, inF, relaxed)
     }
 }
