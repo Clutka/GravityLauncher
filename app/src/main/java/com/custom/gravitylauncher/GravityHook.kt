@@ -6,7 +6,6 @@ import android.animation.*
 import android.app.*
 import android.appwidget.AppWidgetHostView
 import android.content.*
-import android.content.pm.PackageManager
 import android.graphics.*
 import android.hardware.*
 import android.os.*
@@ -378,73 +377,82 @@ class GravityHook : IXposedHookLoadPackage {
         } else { clrD(); stopL(); hz(a, false); hits = 0; ok { sm?.unregisterListener(sL) }; reg = false }
     }
 
+    fun onActResume(a: Activity) {
+        if (!isL(a)) return
+        val wp = pau; val prev = act
+        act = a; pau = false
+        if (wp || prev !== a || a.hasWindowFocus()) focT = now()
+        if (prev !== a) log("attached to ${a.javaClass.name}")
+        val d = a.window?.decorView as? ViewGroup; val dm = a.resources.displayMetrics
+        sw = if (d != null && d.width > 0) d.width.toFloat() else dm.widthPixels.toFloat()
+        sh = if (d != null && d.height > 0) d.height.toFloat() else dm.heightPixels.toFloat()
+        val c = a.applicationContext
+        if (sm == null) sm = c.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        if (km == null) km = c.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (pm == null) pm = c.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        updSys()
+        if (!brReg) ok {
+            val f = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            if (sdk >= 33) c.registerReceiver(br, f, Context.RECEIVER_EXPORTED) else c.registerReceiver(br, f)
+            brReg = true
+        }
+        if (d != null && d !== hDec) {
+            hDec = d
+            d.viewTreeObserver.addOnWindowFocusChangeListener { f ->
+                ok { if (f) focT = now(); updSys(); act?.let { sync(it) } }
+            }
+        }
+        sync(a)
+        d?.postDelayed({ ok { if (act === a && !pau) { updSys(); sync(a) } } }, 300L)
+    }
+
+    fun onActPause(a: Activity) {
+        if (a === act) {
+            pau = true
+            if (!on && ov != null) clean() else sync(a)
+        }
+    }
+
+    fun onActDestroy(a: Activity) {
+        if (a === act) {
+            clean(); ok { sm?.unregisterListener(sL) }; reg = false
+            if (brReg) { ok { a.applicationContext.unregisterReceiver(br) }; brReg = false }
+            ok { sTh?.quitSafely() }; sTh = null; sH = null
+            act = null; hDec = null
+        }
+    }
+
     override fun handleLoadPackage(lp: XC_LoadPackage.LoadPackageParam) {
         if (lp.packageName in SKIP_PKGS) return
         log("loaded in ${lp.packageName} (sdk=$sdk)")
-        fun hk(m: String, vararg t: Any, f: (XC_MethodHook.MethodHookParam) -> Unit) =
-            XH.findAndHookMethod(Activity::class.java, m, *t, object : XC_MethodHook() {
-                override fun afterHookedMethod(p: MethodHookParam) = ok { f(p) }
+        fun hkI(m: String, f: (Activity) -> Unit) = ok {
+            XH.findAndHookMethod(Instrumentation::class.java, m, Activity::class.java, object : XC_MethodHook() {
+                override fun afterHookedMethod(p: MethodHookParam) = ok { (p.args[0] as? Activity)?.let(f) }
             })
-        hk("onResume") { p ->
-            val a = p.thisObject as Activity
-            if (isL(a)) {
-                val wp = pau; val prev = act
-                act = a; pau = false
-                if (wp || prev !== a || a.hasWindowFocus()) focT = now()
-                if (prev !== a) log("attached to ${a.javaClass.name}")
-                val d = a.window?.decorView as? ViewGroup; val dm = a.resources.displayMetrics
-                sw = if (d != null && d.width > 0) d.width.toFloat() else dm.widthPixels.toFloat()
-                sh = if (d != null && d.height > 0) d.height.toFloat() else dm.heightPixels.toFloat()
-                val c = a.applicationContext
-                if (sm == null) sm = c.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-                if (km == null) km = c.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-                if (pm == null) pm = c.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                updSys()
-                if (!brReg) ok {
-                    val f = IntentFilter().apply {
-                        addAction(Intent.ACTION_SCREEN_OFF)
-                        addAction(Intent.ACTION_SCREEN_ON)
-                        addAction(Intent.ACTION_USER_PRESENT)
-                    }
-                    if (sdk >= 33) c.registerReceiver(br, f, Context.RECEIVER_EXPORTED) else c.registerReceiver(br, f)
-                    brReg = true
-                }
-                if (d != null && d !== hDec) {
-                    hDec = d
-                    d.viewTreeObserver.addOnWindowFocusChangeListener { f ->
-                        ok { if (f) focT = now(); updSys(); act?.let { sync(it) } }
-                    }
-                }
-                sync(a)
-                d?.postDelayed({ ok { if (act === a && !pau) { updSys(); sync(a) } } }, 300L)
-            }
         }
+        hkI("callActivityOnResume", ::onActResume)
+        hkI("callActivityOnPause", ::onActPause)
+        hkI("callActivityOnStop", ::onActPause)
+        hkI("callActivityOnDestroy", ::onActDestroy)
         ok {
-            hk("onWindowFocusChanged", bc) { p ->
-                val a = p.thisObject as Activity
-                if (isL(a)) {
-                    act = a
-                    if (p.args[0] as Boolean) focT = now()
-                    updSys(); sync(a)
+            XH.findAndHookMethod(Activity::class.java, "onWindowFocusChanged", bc, object : XC_MethodHook() {
+                override fun afterHookedMethod(p: MethodHookParam) = ok {
+                    val a = p.thisObject as Activity
+                    val f = p.args[0] as Boolean
+                    if (isL(a)) {
+                        if (act !== a && f) onActResume(a)
+                        else {
+                            act = a
+                            if (f) focT = now()
+                            updSys(); sync(a)
+                        }
+                    }
                 }
-            }
-        }
-        val off: (XC_MethodHook.MethodHookParam) -> Unit = { p ->
-            val a = p.thisObject as Activity
-            if (a === act) {
-                pau = true
-                if (!on && ov != null) clean() else sync(a)
-            }
-        }
-        hk("onPause", f = off); hk("onStop", f = off)
-        hk("onDestroy") { p ->
-            val a = p.thisObject as Activity
-            if (a === act) {
-                clean(); ok { sm?.unregisterListener(sL) }; reg = false
-                if (brReg) { ok { a.applicationContext.unregisterReceiver(br) }; brReg = false }
-                ok { sTh?.quitSafely() }; sTh = null; sH = null
-                act = null; hDec = null
-            }
+            })
         }
     }
 
