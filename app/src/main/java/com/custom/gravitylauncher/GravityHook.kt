@@ -269,7 +269,7 @@ class GravityHook : IXposedHookLoadPackage {
                         else sHz(a, curHz)
                     }
                 }
-                val gx = ax * 260f * dt; val gy = ay * 260f * dt; val n = items.size
+                val gx = ax * 305f * dt; val gy = ay * 305f * dt; val n = items.size
                 for (i in 0 until n) {
                     val m = items[i]; if (m.v.alpha != 0f || m.v.visibility != INV) hide(m)
                     if (m === drag) continue
@@ -469,13 +469,13 @@ class GravityHook : IXposedHookLoadPackage {
                     val nd = rec(v, sx, sy, bx, by) ?: return; val lg = !fitI || isW || isF
                     val isFld = isF || (!inF && tn.has("Folder"))
                     items.add(It(v, nd, v.alpha, v.visibility, isFld,
-                        vx = rn(-850f, 850f), vy = rn(-650f, 250f), vr = rn(-1f, 1f) * if (lg) 120f else 360f,
-                        rf = (if (lg) 0.018f else 0.065f) * rn(0.4f, 1.9f),
-                        gm = rn(0.45f, 1.65f),
-                        bnc = if (lg) rn(0.25f, 0.72f) else rn(0.32f, 0.88f),
-                        ka = -ln(rn(0.955f, 0.996f)),
-                        kf = -ln(rn(0.65f, 0.97f)),
-                        kr = -ln(rn(0.94f, 0.992f)),
+                        vx = rn(-320f, 320f), vy = rn(-240f, 80f), vr = rn(-1f, 1f) * if (lg) 55f else 180f,
+                        rf = (if (lg) 0.012f else 0.048f) * rn(0.88f, 1.12f),
+                        gm = rn(0.92f, 1.08f),
+                        bnc = if (lg) rn(0.38f, 0.48f) else rn(0.50f, 0.62f),
+                        ka = -ln(rn(0.984f, 0.992f)),
+                        kf = -ln(rn(0.86f, 0.93f)),
+                        kr = -ln(rn(0.965f, 0.978f)),
                         bx = bx, by = by, w = vw, h = vh))
                     return
                 }
