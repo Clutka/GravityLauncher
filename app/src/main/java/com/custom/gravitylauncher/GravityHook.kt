@@ -40,7 +40,7 @@ class GravityHook : IXposedHookLoadPackage {
 
   private inline fun ok(b: () -> Unit) { try { b() } catch (_: Throwable) {} }
   private fun now() = System.currentTimeMillis()
-  private fun rnd(a: Float, b: Float) = (Math.random().toFloat() - a) * b
+  private fun rr(a: Float, b: Float) = a + Math.random().toFloat() * (b - a)
   private fun String.has(vararg k: String) = k.any { contains(it, true) }
   private fun String.end(vararg k: String) = k.any { endsWith(it) }
   private fun isL(a: Activity) = a.javaClass.name == "com.android.launcher.Launcher" || a.javaClass.simpleName == "Launcher"
@@ -58,7 +58,8 @@ class GravityHook : IXposedHookLoadPackage {
     val v: View, val nd: RenderNode, val a0: Float, val v0: Int, val sx: Float, val sy: Float,
     var x: Float = 0f, var y: Float = 0f, var vx: Float = 0f, var vy: Float = 0f,
     var r: Float = 0f, var vr: Float = 0f, var rx: Float = 0f, var ry: Float = 0f, var rr: Float = 0f,
-    val rf: Float, val bx: Float, val by: Float, val w: Float, val h: Float
+    val rf: Float, val gm: Float, val bnc: Float, val air: Float, val frc: Float, val invM: Float,
+    val bx: Float, val by: Float, val w: Float, val h: Float
   )
 
   private inner class Ov(c: Context) : View(c) {
@@ -118,10 +119,10 @@ class GravityHook : IXposedHookLoadPackage {
     override fun onSensorChanged(e: SensorEvent) {
       if (!desk()) { hits = 0; sm?.unregisterListener(this); reg = false; return }
       val x = e.values[0]; val y = e.values[1]; val z = e.values[2]
-      ax += (-x - ax) * 0.22f; ay += (y - ay) * 0.22f
-      if (x * x + y * y + z * z > 500f) {
-        val t = now(); if (t - lHit > 250L) hits = 0; lHit = t; hits++
-        if (hits >= 2 && t - lShk > 1200L && t - focT > 700L) { hits = 0; lShk = t; act?.let { tog(it) } }
+      ax += (-x - ax) * 0.28f; ay += (y - ay) * 0.28f
+      if (x * x + y * y + z * z > 340f) {
+        val t = now(); if (t - lHit > 300L) hits = 0; lHit = t; hits++
+        if (hits >= 2 && t - lShk > 1000L && t - focT > 650L) { hits = 0; lShk = t; act?.let { tog(it) } }
       }
     }
     override fun onAccuracyChanged(s: Sensor?, a: Int) {}
@@ -195,23 +196,59 @@ class GravityHook : IXposedHookLoadPackage {
       if (fDead()) { clean(); return }
       try {
         val rdt = if (lFr == 0L) 0.0083f else ((ns - lFr) / 1e9f).coerceIn(0.001f, 0.033f)
-        lFr = ns; val dt = rdt * 2f; val fs = rdt * 60f
-        val dmp = 0.985f.pow(fs); val rd = 0.97f.pow(fs); val fr = 0.90f.pow(fs)
-        val gx = ax * 220f * dt; val gy = ay * 220f * dt
-        for (i in 0 until items.size) {
+        lFr = ns; val dt = rdt * 2f; val fs = rdt * 60f; val rd = 0.97f.pow(fs)
+        val gx = ax * 260f * dt; val gy = ay * 260f * dt; val n = items.size
+        for (i in 0 until n) {
           val m = items[i]
           if (m.v.alpha != 0f || m.v.visibility != View.INVISIBLE) hide(m)
           if (m === drag) continue
-          m.vx = (m.vx + gx) * dmp; m.vy = (m.vy + gy) * dmp
+          val dmp = m.air.pow(fs)
+          m.vx = (m.vx + gx * m.gm) * dmp; m.vy = (m.vy + gy * m.gm) * dmp
           m.x += m.vx * dt; m.y += m.vy * dt; m.r += m.vr * dt; m.vr *= rd
+        }
+        for (i in 0 until n) {
+          val a = items[i]
+          for (j in i + 1 until n) {
+            val b = items[j]
+            val dx = (b.bx + b.x + b.w * 0.5f) - (a.bx + a.x + a.w * 0.5f)
+            val dy = (b.by + b.y + b.h * 0.5f) - (a.by + a.y + a.h * 0.5f)
+            val ox = (a.w + b.w) * 0.43f - abs(dx); val oy = (a.h + b.h) * 0.43f - abs(dy)
+            if (ox > 0f && oy > 0f) {
+              val wa = if (a === drag) 0f else a.invM; val wb = if (b === drag) 0f else b.invM
+              val ws = wa + wb; if (ws <= 0f) continue
+              val ra = wa / ws; val rb = wb / ws; val rs = (a.bnc + b.bnc) * 0.38f
+              if (ox < oy) {
+                val s = if (dx == 0f) 1f else sign(dx); val p = ox * 0.85f
+                a.x -= s * p * ra; b.x += s * p * rb
+                val rv = (b.vx - a.vx) * s
+                if (rv < 0f) {
+                  val imp = -(1f + if (rv < -45f) rs else 0f) * rv
+                  a.vx -= s * imp * ra; b.vx += s * imp * rb
+                  val t = (b.vy - a.vy) * 0.14f; a.vr += t * a.rf * s; b.vr -= t * b.rf * s
+                }
+              } else {
+                val s = if (dy == 0f) 1f else sign(dy); val p = oy * 0.85f
+                a.y -= s * p * ra; b.y += s * p * rb
+                val rv = (b.vy - a.vy) * s
+                if (rv < 0f) {
+                  val imp = -(1f + if (rv < -45f) rs else 0f) * rv
+                  a.vy -= s * imp * ra; b.vy += s * imp * rb
+                  val t = (b.vx - a.vx) * 0.14f; a.vr -= t * a.rf * s; b.vr += t * b.rf * s
+                }
+              }
+            }
+          }
+        }
+        for (i in 0 until n) {
+          val m = items[i]; if (m === drag) continue
           val wx = m.bx + m.x; val wy = m.by + m.y; val mx = (sw - m.w).coerceAtLeast(0f)
           if (mx <= 0f) { m.x = 0f; m.vx = 0f }
-          else if (wx < 0f) { m.x = -m.bx; hap(abs(m.vx)); m.vx = abs(m.vx) * 0.55f; m.vr += m.vy * m.rf }
-          else if (wx > mx) { m.x = mx - m.bx; hap(abs(m.vx)); m.vx = -abs(m.vx) * 0.55f; m.vr -= m.vy * m.rf }
+          else if (wx < 0f) { m.x = -m.bx; hap(abs(m.vx)); m.vx = abs(m.vx) * m.bnc; m.vr += m.vy * m.rf }
+          else if (wx > mx) { m.x = mx - m.bx; hap(abs(m.vx)); m.vx = -abs(m.vx) * m.bnc; m.vr -= m.vy * m.rf }
           val my = (botB - m.h).coerceAtLeast(topB)
           if (my <= topB) { m.y = topB - m.by; m.vy = 0f }
-          else if (wy < topB) { m.y = topB - m.by; hap(abs(m.vy)); m.vy = abs(m.vy) * 0.55f }
-          else if (wy > my) { m.y = my - m.by; hap(abs(m.vy)); m.vy = -abs(m.vy) * 0.55f; m.vx *= fr; m.vr += m.vx * m.rf * 0.8f }
+          else if (wy < topB) { m.y = topB - m.by; hap(abs(m.vy)); m.vy = abs(m.vy) * m.bnc }
+          else if (wy > my) { m.y = my - m.by; hap(abs(m.vy)); m.vy = -abs(m.vy) * m.bnc; m.vx *= m.frc.pow(fs); m.vr += m.vx * m.rf * 0.8f }
         }
         ok { mVel?.invoke(o, 2500f) }; o.invalidate(); ch.postFrameCallback(this)
       } catch (_: Throwable) { run = false }
@@ -267,7 +304,7 @@ class GravityHook : IXposedHookLoadPackage {
 
   private fun tog(a: Activity) = a.runOnUiThread {
     ok {
-      if (act != a || !desk() || now() - focT < 700L) return@ok
+      if (act != a || !desk() || now() - focT < 650L) return@ok
       if (on) { vib(a.window?.decorView, H.LONG_PRESS); reset(true) }
       else if (go(a)) { vib(a.window?.decorView, H.LONG_PRESS) }
     }
@@ -332,31 +369,4 @@ class GravityHook : IXposedHookLoadPackage {
     val skip = v is EditText || c.end("Workspace", "Hotseat", "DragLayer", "CellLayout", "PagedView", "LauncherRootView", "RecyclerView", "GridView", "ViewPager") ||
       c.has("ShortcutAndWidget", "AllApps", "Recents", "PageIndicator", "Scrim", "ResizeFrame", "DragOutline", "FolderName", "FolderTitle", "FolderPaged", "FolderGrid", "FolderContent", "FolderFooter")
     if (w > 40f && h > 40f && !skip) {
-      val sx = v.scaleX; val sy = v.scaleY; val vw = w * abs(sx); val vh = h * abs(sy)
-      val l = IntArray(2); v.getLocationOnScreen(l)
-      val cx = l[0] + vw * 0.5f; val cy = l[1] + vh * 0.5f
-      val onS = cx in 0f..sw && cy in 40f..sh && l[0] >= -80 && l[0] + vw <= sw + 80
-      val fitL = vw <= sw * 1.1f && vh <= sh * 0.9f && vw * vh < sw * sh * 0.85f
-      val fitI = vw < sw * 0.45f && vh < sh * 0.25f
-      if (onS && (if (inF) fitI else fitL)) {
-        val pn = v.parent?.javaClass?.name ?: ""; val lp = v.layoutParams?.javaClass?.name ?: ""; val tn = v.tag?.javaClass?.name ?: ""
-        val isG = pn.has("ShortcutAndWidget") || lp.has("CellLayout") || (inF && pn.has("RecyclerView", "GridView"))
-        val isW = !inF && (v is AppWidgetHostView || c.has("Widget", "CardHost", "Seedling", "CardView"))
-        val isF = !inF && (c.has("FolderIcon") || (isG && c.has("Folder")))
-        val isT = if (inF) tn.has("ItemInfo", "AppInfo", "ShortcutInfo", "WorkspaceItem") && !tn.has("Folder")
-          else ((tn.has("ItemInfo", "AppInfo", "ShortcutInfo", "Widget", "CardInfo", "Seedling") && !tn.has("Folder")) || (isG && tn.has("Folder")))
-        val isTitle = inF && !isT && !isG && v is TextView && vh < vw * 0.75f
-        val isI = fitI && !isTitle && v.isClickable && (v is TextView || v is ImageView || c.has("Bubble", "Icon"))
-        if (isW || isF || isT || isG || isI) {
-          val nd = rec(v) ?: return; val lg = !fitI || isW || isF
-          items.add(It(v, nd, v.alpha, v.visibility, sx, sy, vx = rnd(0.5f, 400f), vy = rnd(0f, -250f),
-            vr = rnd(0.5f, if (lg) 54f else 180f), rf = if (lg) 0.012f else 0.05f,
-            bx = (l[0] - rl[0]).toFloat(), by = (l[1] - rl[1]).toFloat(), w = vw, h = vh))
-          return
-        }
-      }
-    }
-    if (v is ViewGroup) for (i in 0 until v.childCount) col(v.getChildAt(i), rl, inF)
-  }
-}
-// END
+      val sx = v.scaleX; val sy = v.scaleY; val vw = w * abs(sx); v
