@@ -138,7 +138,6 @@ class GravityHook : IXposedHookLoadPackage {
                         pName.contains("Dock", ignoreCase = true)
                     ) {
                         parent.translationZ = (savedClipStates[parent]?.translationZ ?: 0f) + 50f
-                        parent.bringToFront()
                     }
                 }
                 parent.invalidate()
@@ -504,4 +503,5 @@ class GravityHook : IXposedHookLoadPackage {
         val isGridChild = parentName.contains("ShortcutAndWidgetContainer", ignoreCase = true)
 
         if (!isExcludedStructuralView(className) && w > 40f && h > 40f) {
-            val onScreen = loc[0] >= -25 && loc[0] + w <= screenWi
+            val onScreen = loc[0] >= -25 && loc[0] + w <= screenWidth + 25 &&
+                loc[1] >= 40 && lo
