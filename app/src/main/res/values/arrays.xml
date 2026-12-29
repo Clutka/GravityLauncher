@@ -2,5 +2,14 @@
 <resources>
     <string-array name="xposed_scope">
         <item>com.android.launcher</item>
+        <item>com.oppo.launcher</item>
+        <item>com.oneplus.launcher</item>
+        <item>com.android.launcher3</item>
+        <item>com.google.android.apps.nexuslauncher</item>
+        <item>com.sec.android.app.launcher</item>
+        <item>com.miui.home</item>
+        <item>com.nothing.launcher</item>
+        <item>com.teslacoilsw.launcher</item>
+        <item>app.lawnchair</item>
     </string-array>
 </resources>
