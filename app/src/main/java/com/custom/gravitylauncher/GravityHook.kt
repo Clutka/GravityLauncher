@@ -16,8 +16,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
+import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
@@ -29,18 +28,23 @@ import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 class GravityHook : IXposedHookLoadPackage {
 
     private var isGravityActive = false
+    private var isPaused = false
+    private var isRunning = false
+    private var isRefreshBoosted = false
+    private var origRefreshRate = 0f
     private var sensorManager: SensorManager? = null
     private var lastShakeTime = 0L
     private var lastHapticTime = 0L
+    private var lastFrameNanos = 0L
     private var accelX = 0f
     private var accelY = 9.8f
 
-    private val handler by lazy { Handler(Looper.getMainLooper()) }
     private val physicsItems = mutableListOf<PhysicsItem>()
     private var overlayView: GravityOverlayView? = null
     private var returnAnimator: ValueAnimator? = null
@@ -48,7 +52,6 @@ class GravityHook : IXposedHookLoadPackage {
     private var screenHeight = 2400f
     private var topBound = 110f
     private var bottomBound = 2340f
-    private var isRunning = false
     private var currentActivity: Activity? = null
 
     private data class PhysicsItem(
@@ -77,7 +80,8 @@ class GravityHook : IXposedHookLoadPackage {
         init {
             isClickable = false
             isFocusable = false
-            translationZ = 1000f
+            translationZ = 9999f
+            elevation = 9999f
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -100,8 +104,8 @@ class GravityHook : IXposedHookLoadPackage {
             val gx = event.values[0]
             val gy = event.values[1]
             val gz = event.values[2]
-            accelX = -gx
-            accelY = gy
+            accelX += (-gx - accelX) * 0.35f
+            accelY += (gy - accelY) * 0.35f
             val magnitude = sqrt(gx * gx + gy * gy + gz * gz)
             val now = System.currentTimeMillis()
             if (magnitude > 22f && now - lastShakeTime > 1200) {
@@ -116,6 +120,44 @@ class GravityHook : IXposedHookLoadPackage {
     private fun isLauncherActivity(activity: Activity): Boolean {
         return activity.javaClass.name == "com.android.launcher.Launcher" ||
             activity.javaClass.simpleName == "Launcher"
+    }
+
+    private fun boostRefreshRate(activity: Activity) {
+        try {
+            val w = activity.window ?: return
+            val lp = w.attributes
+            if (!isRefreshBoosted) {
+                origRefreshRate = lp.preferredRefreshRate
+            }
+            val display = if (Build.VERSION.SDK_INT >= 30) {
+                activity.display
+            } else {
+                @Suppress("DEPRECATION")
+                activity.windowManager.defaultDisplay
+            }
+            var maxHz = 120f
+            display?.supportedModes?.forEach { mode ->
+                if (mode.refreshRate > maxHz) maxHz = mode.refreshRate
+            }
+            if (lp.preferredRefreshRate != maxHz) {
+                lp.preferredRefreshRate = maxHz
+                w.attributes = lp
+            }
+            isRefreshBoosted = true
+        } catch (_: Throwable) {}
+    }
+
+    private fun restoreRefreshRate(activity: Activity?) {
+        if (!isRefreshBoosted) return
+        try {
+            val w = activity?.window
+            if (w != null) {
+                val lp = w.attributes
+                lp.preferredRefreshRate = origRefreshRate
+                w.attributes = lp
+            }
+        } catch (_: Throwable) {}
+        isRefreshBoosted = false
     }
 
     private fun triggerBounceHaptic(speed: Float) {
@@ -178,6 +220,7 @@ class GravityHook : IXposedHookLoadPackage {
     }
 
     private fun cleanupOverlayAndRestore() {
+        stopLoop()
         val anim = returnAnimator
         returnAnimator = null
         if (anim != null && (anim.isStarted || anim.isRunning)) {
@@ -193,19 +236,30 @@ class GravityHook : IXposedHookLoadPackage {
         if (ov != null) {
             try { (ov.parent as? ViewGroup)?.removeView(ov) } catch (_: Throwable) {}
         }
+        restoreRefreshRate(currentActivity)
     }
 
-    private val physicsRunnable = object : Runnable {
-        override fun run() {
-            if (!isGravityActive || currentActivity == null || overlayView == null) {
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!isGravityActive || isPaused || currentActivity == null || overlayView == null) {
                 isRunning = false
                 return
             }
             try {
-                val dt = 0.032f
+                val realDt = if (lastFrameNanos == 0L) {
+                    0.0083f
+                } else {
+                    ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.033f)
+                }
+                lastFrameNanos = frameTimeNanos
+
+                val dt = realDt * 2.0f
+                val frameScale = realDt * 60f
                 val gravityScale = 220f
                 val bounce = 0.55f
-                val damping = 0.985f
+                val damping = 0.985f.pow(frameScale)
+                val rotDamping = 0.97f.pow(frameScale)
+                val floorFriction = 0.90f.pow(frameScale)
 
                 for (item in physicsItems) {
                     item.vx = (item.vx + accelX * gravityScale * dt) * damping
@@ -213,7 +267,7 @@ class GravityHook : IXposedHookLoadPackage {
                     item.x += item.vx * dt
                     item.y += item.vy * dt
                     item.rot += item.vRot * dt
-                    item.vRot *= 0.97f
+                    item.vRot *= rotDamping
 
                     val worldX = item.startX + item.x
                     val worldY = item.startY + item.y
@@ -244,17 +298,30 @@ class GravityHook : IXposedHookLoadPackage {
                         item.y = maxWorldY - item.startY
                         triggerBounceHaptic(abs(item.vy))
                         item.vy = -abs(item.vy) * bounce
-                        item.vx *= 0.90f
+                        item.vx *= floorFriction
                         item.vRot += item.vx * (item.rotFactor * 0.8f)
                     }
                 }
                 overlayView?.invalidate()
+                Choreographer.getInstance().postFrameCallback(this)
             } catch (_: Throwable) {
-                resetIcons(false)
-                return
+                isRunning = false
             }
-            handler.postDelayed(this, 16)
         }
+    }
+
+    private fun startLoop() {
+        if (isRunning) return
+        isRunning = true
+        lastFrameNanos = 0L
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+        Choreographer.getInstance().postFrameCallback(frameCallback)
+    }
+
+    private fun stopLoop() {
+        isRunning = false
+        lastFrameNanos = 0L
+        try { Choreographer.getInstance().removeFrameCallback(frameCallback) } catch (_: Throwable) {}
     }
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
@@ -266,7 +333,8 @@ class GravityHook : IXposedHookLoadPackage {
                     val activity = param.thisObject as Activity
                     if (isLauncherActivity(activity)) {
                         currentActivity = activity
-                        val decor = activity.window?.decorView
+                        isPaused = false
+                        val decor = activity.window?.decorView as? ViewGroup
                         val dm = activity.resources.displayMetrics
                         screenWidth = if (decor != null && decor.width > 0) decor.width.toFloat() else dm.widthPixels.toFloat()
                         screenHeight = if (decor != null && decor.height > 0) decor.height.toFloat() else dm.heightPixels.toFloat()
@@ -276,6 +344,16 @@ class GravityHook : IXposedHookLoadPackage {
                         sensorManager?.unregisterListener(sensorListener)
                         sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
                             sensorManager?.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_GAME)
+                        }
+                        if (isGravityActive && overlayView != null && decor != null) {
+                            if (overlayView?.parent !== decor) {
+                                (overlayView?.parent as? ViewGroup)?.removeView(overlayView)
+                                decor.addView(overlayView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                            }
+                            overlayView?.bringToFront()
+                            overlayView?.invalidate()
+                            boostRefreshRate(activity)
+                            startLoop()
                         }
                     }
                 } catch (_: Throwable) {}
@@ -287,9 +365,10 @@ class GravityHook : IXposedHookLoadPackage {
                 try {
                     val activity = param.thisObject as Activity
                     if (activity == currentActivity) {
+                        isPaused = true
+                        stopLoop()
+                        restoreRefreshRate(activity)
                         sensorManager?.unregisterListener(sensorListener)
-                        resetIcons(false)
-                        currentActivity = null
                     }
                 } catch (_: Throwable) {}
             }
@@ -312,9 +391,7 @@ class GravityHook : IXposedHookLoadPackage {
                         HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
                     )
                 }
-            } catch (_: Throwable) {
-                resetIcons(false)
-            }
+            } catch (_: Throwable) {}
         }
     }
 
@@ -344,24 +421,23 @@ class GravityHook : IXposedHookLoadPackage {
 
         val ov = GravityOverlayView(activity)
         root.addView(ov, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        ov.bringToFront()
         overlayView = ov
 
         for (item in physicsItems) {
             item.view.alpha = 0f
         }
 
+        boostRefreshRate(activity)
         isGravityActive = true
-        if (!isRunning) {
-            isRunning = true
-            handler.post(physicsRunnable)
-        }
+        isPaused = false
+        startLoop()
         return true
     }
 
     private fun resetIcons(animate: Boolean) {
         isGravityActive = false
-        isRunning = false
-        handler.removeCallbacks(physicsRunnable)
+        stopLoop()
 
         if (animate && physicsItems.isNotEmpty() && overlayView != null) {
             for (item in physicsItems) {
@@ -416,7 +492,7 @@ class GravityHook : IXposedHookLoadPackage {
             t.contains("ShortcutInfo", true) || t.contains("FolderInfo", true) ||
             t.contains("WidgetInfo", true) || t.contains("AppWidget", true) ||
             t.contains("CardWidget", true) || t.contains("CardInfo", true) ||
-            t.contains("Seedling", true)
+            t.contains("Seedling", true) || t.contains("LauncherAppWidget", true)
     }
 
     private fun collectItems(view: View, rootLoc: IntArray) {
@@ -426,67 +502,4 @@ class GravityHook : IXposedHookLoadPackage {
         val c = view.javaClass.name
 
         if (w > 40f && h > 40f && !isHardContainer(c)) {
-            val sx = view.scaleX
-            val sy = view.scaleY
-            val visW = w * abs(sx)
-            val visH = h * abs(sy)
-            val loc = IntArray(2)
-            view.getLocationOnScreen(loc)
-
-            val cx = loc[0] + visW * 0.5f
-            val cy = loc[1] + visH * 0.5f
-            val onScreen = cx > 0f && cx < screenWidth && cy > 40f && cy < screenHeight &&
-                loc[0] >= -80 && loc[0] + visW <= screenWidth + 80
-
-            val fitsLarge = visW <= screenWidth * 1.08f && visH <= screenHeight * 0.85f &&
-                (visW * visH) < (screenWidth * screenHeight * 0.80f)
-            val fitsIcon = visW < screenWidth * 0.45f && visH < screenHeight * 0.25f
-
-            if (onScreen && fitsLarge) {
-                val pName = view.parent?.javaClass?.name ?: ""
-                val lpName = view.layoutParams?.javaClass?.name ?: ""
-                val isGridItem = pName.contains("ShortcutAndWidget", true) || lpName.contains("CellLayout", true)
-                val isTagItem = hasItemTag(view)
-                val isWidget = view is AppWidgetHostView || c.contains("WidgetHost", true) ||
-                    c.contains("CardWidget", true) || c.contains("CardHost", true) ||
-                    c.contains("SeedlingCard", true) || c.contains("AppWidget", true)
-                val isFolder = c.contains("FolderIcon", true) || c.contains("BigFolder", true) ||
-                    c.contains("LargeFolder", true) || c.contains("EnlargeFolder", true) ||
-                    c.contains("CustomFolder", true) || c.contains("OplusFolder", true)
-                val isIcon = fitsIcon && view.isClickable && (
-                    view is TextView || view is ImageView ||
-                        c.contains("Bubble", true) || c.contains("Icon", true)
-                    )
-
-                if (isTagItem || isWidget || isFolder || isGridItem || isIcon) {
-                    val node = recordView(view) ?: return
-                    val large = !fitsIcon || isWidget || isFolder
-                    physicsItems.add(
-                        PhysicsItem(
-                            view = view,
-                            node = node,
-                            origAlpha = view.alpha,
-                            scaleX = sx,
-                            scaleY = sy,
-                            vx = ((Math.random() - 0.5) * 400).toFloat(),
-                            vy = (Math.random() * -250).toFloat(),
-                            vRot = ((Math.random() - 0.5) * 180 * if (large) 0.30f else 1f).toFloat(),
-                            rotFactor = if (large) 0.012f else 0.05f,
-                            startX = (loc[0] - rootLoc[0]).toFloat(),
-                            startY = (loc[1] - rootLoc[1]).toFloat(),
-                            width = visW,
-                            height = visH
-                        )
-                    )
-                    return
-                }
-            }
-        }
-
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                collectItems(view.getChildAt(i), rootLoc)
-            }
-        }
-    }
-}
+            val sx = v
