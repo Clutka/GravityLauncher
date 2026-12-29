@@ -11,8 +11,7 @@ import android.hardware.*
 import android.os.Build
 import android.view.*
 import android.view.animation.OvershootInterpolator
-import android.widget.ImageView
-import android.widget.TextView
+import android.widget.*
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedHelpers
@@ -22,7 +21,7 @@ import kotlin.math.*
 
 class GravityHook : IXposedHookLoadPackage {
 
-    private var active = false; private var paused = false
+    private var active = false; private var paused = false; private var hasFocus = false
     private var running = false; private var boosted = false
     private var origHz = 0f; private var origMode = 0; private var targetHz = 120f
     private var sm: SensorManager? = null
@@ -31,6 +30,7 @@ class GravityHook : IXposedHookLoadPackage {
 
     private val items = mutableListOf<Item>()
     private var ov: Overlay? = null
+    private var folderRoot: View? = null
     private var retAnim: ValueAnimator? = null
     private var drag: Item? = null
     private var gx0 = 0f; private var gy0 = 0f; private var dx0 = 0f; private var dy0 = 0f
@@ -50,9 +50,11 @@ class GravityHook : IXposedHookLoadPackage {
     private inline fun safe(b: () -> Unit) { try { b() } catch (_: Throwable) {} }
     private fun String.has(vararg k: String) = k.any { this.contains(it, true) }
     private fun String.ends(vararg k: String) = k.any { this.endsWith(it) }
+    private fun isLauncher(a: Activity) = a.javaClass.name == "com.android.launcher.Launcher" || a.javaClass.simpleName == "Launcher"
+    private fun isDesktopFocused() = !paused && hasFocus && act != null
 
     private data class Item(
-        val v: View, val node: RenderNode, val a0: Float, val sx: Float, val sy: Float,
+        val v: View, val node: RenderNode, val a0: Float, val v0: Int, val sx: Float, val sy: Float,
         var x: Float = 0f, var y: Float = 0f, var vx: Float = 0f, var vy: Float = 0f,
         var rot: Float = 0f, var vr: Float = 0f, var rx: Float = 0f, var ry: Float = 0f,
         var rr: Float = 0f, val rf: Float, val bx: Float, val by: Float, val w: Float, val h: Float
@@ -76,7 +78,7 @@ class GravityHook : IXposedHookLoadPackage {
         }
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
-            if (!active || paused) return false
+            if (!active || !isDesktopFocused()) return false
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     for (i in items.size - 1 downTo 0) {
@@ -112,7 +114,11 @@ class GravityHook : IXposedHookLoadPackage {
                     val tvx = vt?.xVelocity ?: 0f; val tvy = vt?.yVelocity ?: 0f
                     vt?.recycle(); vt = null
                     if (e.actionMasked == MotionEvent.ACTION_UP && !dragging && System.currentTimeMillis() - downT < 350) {
-                        safe { m.v.performClick() }
+                        safe {
+                            m.v.alpha = m.a0; m.v.visibility = m.v0
+                            m.v.performClick()
+                            if (active) { m.v.alpha = 0f; m.v.visibility = View.INVISIBLE }
+                        }
                     } else {
                         m.vx = (tvx * 0.55f).coerceIn(-3500f, 3500f)
                         m.vy = (tvy * 0.55f).coerceIn(-3500f, 3500f)
@@ -129,6 +135,7 @@ class GravityHook : IXposedHookLoadPackage {
 
     private val sListener = object : SensorEventListener {
         override fun onSensorChanged(e: SensorEvent) {
+            if (!isDesktopFocused()) return
             val gx = e.values[0]; val gy = e.values[1]; val gz = e.values[2]
             ax += (-gx - ax) * 0.22f; ay += (gy - ay) * 0.22f
             val now = System.currentTimeMillis()
@@ -208,12 +215,12 @@ class GravityHook : IXposedHookLoadPackage {
     }
 
     private fun cleanup() {
-        clearDrag(); stopLoop(); restoreHz(act)
+        active = false; clearDrag(); stopLoop(); restoreHz(act); folderRoot = null
         retAnim?.let { if (it.isStarted || it.isRunning) safe { it.cancel() } }; retAnim = null
         var i = 0; val n = items.size
         while (i < n) {
             val m = items[i++]
-            safe { m.v.alpha = m.a0 }
+            safe { m.v.alpha = m.a0; m.v.visibility = m.v0 }
             safe { if (Build.VERSION.SDK_INT >= 29) { m.node.setUseCompositingLayer(false, null); m.node.discardDisplayList() } }
         }
         items.clear()
@@ -223,16 +230,20 @@ class GravityHook : IXposedHookLoadPackage {
     private val fCb = object : Choreographer.FrameCallback {
         override fun doFrame(ns: Long) {
             val o = ov
-            if (!active || paused || act == null || o == null) { running = false; return }
+            if (!active || !isDesktopFocused() || o == null) { running = false; return }
+            val fr = folderRoot
+            if (fr != null && (!fr.isAttachedToWindow || fr.visibility != View.VISIBLE || fr.alpha < 0.1f)) { cleanup(); return }
             try {
                 val rdt = if (lastFrame == 0L) 0.0083f else ((ns - lastFrame) / 1e9f).coerceIn(0.001f, 0.033f)
                 lastFrame = ns
                 val dt = rdt * 2f; val fs = rdt * 60f
-                val dmp = 0.985f.pow(fs); val rd = 0.97f.pow(fs); val fr = 0.90f.pow(fs)
+                val dmp = 0.985f.pow(fs); val rd = 0.97f.pow(fs); val fric = 0.90f.pow(fs)
                 val gx = ax * 220f * dt; val gy = ay * 220f * dt
                 var i = 0; val n = items.size
                 while (i < n) {
                     val m = items[i++]
+                    if (m.v.alpha != 0f) m.v.alpha = 0f
+                    if (m.v.visibility != View.INVISIBLE) m.v.visibility = View.INVISIBLE
                     if (m === drag) continue
                     m.vx = (m.vx + gx) * dmp; m.vy = (m.vy + gy) * dmp
                     m.x += m.vx * dt; m.y += m.vy * dt; m.rot += m.vr * dt; m.vr *= rd
@@ -244,7 +255,7 @@ class GravityHook : IXposedHookLoadPackage {
                     val my = (botB - m.h).coerceAtLeast(topB)
                     if (my <= topB) { m.y = topB - m.by; m.vy = 0f }
                     else if (wy < topB) { m.y = topB - m.by; hap(abs(m.vy)); m.vy = abs(m.vy) * 0.55f }
-                    else if (wy > my) { m.y = my - m.by; hap(abs(m.vy)); m.vy = -abs(m.vy) * 0.55f; m.vx *= fr; m.vr += m.vx * m.rf * 0.8f }
+                    else if (wy > my) { m.y = my - m.by; hap(abs(m.vy)); m.vy = -abs(m.vy) * 0.55f; m.vx *= fric; m.vr += m.vx * m.rf * 0.8f }
                 }
                 safe { mVel?.invoke(o, 2500f) }
                 o.invalidate(); ch.postFrameCallback(this)
@@ -255,40 +266,83 @@ class GravityHook : IXposedHookLoadPackage {
     private fun startLoop() { if (!running) { running = true; lastFrame = 0L; ch.removeFrameCallback(fCb); ch.postFrameCallback(fCb) } }
     private fun stopLoop() { running = false; lastFrame = 0L; safe { ch.removeFrameCallback(fCb) } }
 
+    private fun syncState(a: Activity) {
+        if (isDesktopFocused()) {
+            sm?.unregisterListener(sListener)
+            sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { sm?.registerListener(sListener, it, 8333) }
+            val d = a.window?.decorView as? ViewGroup
+            if (active && ov != null && d != null) {
+                val fr = folderRoot
+                if (fr != null && (!fr.isAttachedToWindow || fr.visibility != View.VISIBLE || fr.alpha < 0.1f)) { cleanup(); return }
+                if (ov?.parent !== d) { (ov?.parent as? ViewGroup)?.removeView(ov); d.addView(ov, ViewGroup.LayoutParams(-1, -1)) }
+                for (m in items) { m.v.alpha = 0f; m.v.visibility = View.INVISIBLE }
+                ov?.bringToFront(); ov?.invalidate(); boostHz(a); startLoop()
+            }
+        } else {
+            clearDrag(); stopLoop(); restoreHz(a)
+            sm?.unregisterListener(sListener)
+        }
+    }
+
     override fun handleLoadPackage(lp: XC_LoadPackage.LoadPackageParam) {
         if (lp.packageName != "com.android.launcher") return
         XposedHelpers.findAndHookMethod(Activity::class.java, "onResume", object : XC_MethodHook() {
             override fun afterHookedMethod(p: MethodHookParam) = safe {
                 val a = p.thisObject as Activity
-                if (a.javaClass.name == "com.android.launcher.Launcher" || a.javaClass.simpleName == "Launcher") {
-                    act = a; paused = false
+                if (isLauncher(a)) {
+                    act = a; paused = false; hasFocus = a.hasWindowFocus()
                     val d = a.window?.decorView as? ViewGroup; val dm = a.resources.displayMetrics
                     sw = if (d != null && d.width > 0) d.width.toFloat() else dm.widthPixels.toFloat()
                     sh = if (d != null && d.height > 0) d.height.toFloat() else dm.heightPixels.toFloat()
                     if (sm == null) sm = a.applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-                    sm?.unregisterListener(sListener)
-                    sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { sm?.registerListener(sListener, it, 8333) }
-                    if (active && ov != null && d != null) {
-                        if (ov?.parent !== d) { (ov?.parent as? ViewGroup)?.removeView(ov); d.addView(ov, ViewGroup.LayoutParams(-1, -1)) }
-                        ov?.bringToFront(); ov?.invalidate(); boostHz(a); startLoop()
-                    }
+                    syncState(a)
                 }
+            }
+        })
+        XposedHelpers.findAndHookMethod(Activity::class.java, "onWindowFocusChanged", Boolean::class.java, object : XC_MethodHook() {
+            override fun afterHookedMethod(p: MethodHookParam) = safe {
+                val a = p.thisObject as Activity
+                if (isLauncher(a)) { act = a; hasFocus = p.args[0] as Boolean; syncState(a) }
             }
         })
         XposedHelpers.findAndHookMethod(Activity::class.java, "onPause", object : XC_MethodHook() {
             override fun afterHookedMethod(p: MethodHookParam) = safe {
                 val a = p.thisObject as Activity
-                if (a == act) { paused = true; clearDrag(); stopLoop(); restoreHz(a); sm?.unregisterListener(sListener) }
+                if (a == act) { paused = true; hasFocus = false; syncState(a) }
+            }
+        })
+        XposedHelpers.findAndHookMethod(Activity::class.java, "onDestroy", object : XC_MethodHook() {
+            override fun afterHookedMethod(p: MethodHookParam) = safe {
+                val a = p.thisObject as Activity
+                if (a == act) { cleanup(); sm?.unregisterListener(sListener); act = null }
             }
         })
     }
 
     private fun toggle(a: Activity) = a.runOnUiThread {
         safe {
-            if (act != a) return@safe
+            if (act != a || !isDesktopFocused()) return@safe
             val h = { a.window?.decorView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING) }
             if (active) { h(); reset(true) } else if (start(a)) { h() }
         }
+    }
+
+    private fun findOpenFolder(v: View): ViewGroup? {
+        if (v === ov || v.visibility != View.VISIBLE || v.alpha < 0.1f) return null
+        val c = v.javaClass.name
+        if (c.has("Workspace", "Hotseat", "AllApps", "Recents", "FolderIcon", "ShortcutAndWidget")) return null
+        if (v is ViewGroup) {
+            val tn = v.tag?.javaClass?.name ?: ""
+            if ((c.has("Folder") || tn.has("Folder")) && !c.has("Icon", "Preview", "Shortcut", "Badge", "Decor", "DragLayer", "Root")) {
+                if (v.width > sw * 0.45f && v.height > sh * 0.18f) {
+                    val loc = IntArray(2); v.getLocationOnScreen(loc)
+                    val cx = loc[0] + v.width * 0.5f; val cy = loc[1] + v.height * 0.5f
+                    if (cx in 0f..sw && cy in 0f..sh) return v
+                }
+            }
+            for (i in 0 until v.childCount) findOpenFolder(v.getChildAt(i))?.let { return it }
+        }
+        return null
     }
 
     private fun start(a: Activity): Boolean {
@@ -297,14 +351,19 @@ class GravityHook : IXposedHookLoadPackage {
         cleanup()
         if (root.width > 0 && root.height > 0) { sw = root.width.toFloat(); sh = root.height.toFloat() }
         val rl = IntArray(2); root.getLocationOnScreen(rl)
-        collect(root, rl)
+        val of = findOpenFolder(root)
+        if (of != null) {
+            collect(of, rl, true)
+            if (items.isNotEmpty()) folderRoot = of
+        }
+        if (items.isEmpty()) collect(root, rl, false)
         if (items.isEmpty()) return false
         var minT = 110f; var maxB = sh - 60f
         for (m in items) { if (m.by < minT) minT = m.by; if (m.by + m.h > maxB) maxB = m.by + m.h }
         topB = minT.coerceAtLeast(0f); botB = maxB.coerceAtMost(sh)
         val o = Overlay(a)
         root.addView(o, ViewGroup.LayoutParams(-1, -1)); o.bringToFront(); ov = o
-        for (m in items) m.v.alpha = 0f
+        for (m in items) { m.v.alpha = 0f; m.v.visibility = View.INVISIBLE }
         boostHz(a); active = true; paused = false; startLoop()
         return true
     }
@@ -319,53 +378,4 @@ class GravityHook : IXposedHookLoadPackage {
                 addUpdateListener { a ->
                     val inv = 1f - (a.animatedValue as Float)
                     var i = 0; val n = items.size
-                    while (i < n) { val m = items[i++]; m.x = m.rx * inv; m.y = m.ry * inv; m.rot = m.rr * inv }
-                    ov?.let { safe { mVel?.invoke(it, 2500f) }; it.invalidate() }
-                }
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) { if (retAnim == animation) cleanup() }
-                })
-            }
-            retAnim = va; va.start()
-        } else cleanup()
-    }
-
-    private fun collect(v: View, rl: IntArray) {
-        if (v === ov || v.visibility != View.VISIBLE || v.alpha < 0.1f) return
-        val w = v.width.toFloat(); val h = v.height.toFloat(); val c = v.javaClass.name
-        val skip = c.ends("Workspace", "Hotseat", "DragLayer", "CellLayout", "PagedView", "LauncherRootView") ||
-            c.has("ShortcutAndWidget", "AllApps", "Recents", "PageIndicator", "Scrim", "ResizeFrame", "DragOutline")
-        if (w > 40f && h > 40f && !skip) {
-            val sx = v.scaleX; val sy = v.scaleY; val vw = w * abs(sx); val vh = h * abs(sy)
-            val loc = IntArray(2); v.getLocationOnScreen(loc)
-            val cx = loc[0] + vw * 0.5f; val cy = loc[1] + vh * 0.5f
-            val onScr = cx in 0f..sw && cy in 40f..sh && loc[0] >= -80 && loc[0] + vw <= sw + 80
-            val fitsL = vw <= sw * 1.1f && vh <= sh * 0.9f && vw * vh < sw * sh * 0.85f
-            val fitsI = vw < sw * 0.45f && vh < sh * 0.25f
-            if (onScr && fitsL) {
-                val pn = v.parent?.javaClass?.name ?: ""; val lp = v.layoutParams?.javaClass?.name ?: ""
-                val tn = v.tag?.javaClass?.name ?: ""
-                val isW = v is AppWidgetHostView || c.has("Widget", "CardHost", "Seedling", "CardView")
-                val isF = c.has("FolderIcon", "BigFolder", "LargeFolder", "EnlargeFolder", "CustomFolder", "OplusFolder")
-                val isT = tn.has("ItemInfo", "AppInfo", "ShortcutInfo", "FolderInfo", "WidgetInfo", "AppWidget", "CardWidget", "CardInfo", "Seedling")
-                val isG = pn.has("ShortcutAndWidget") || lp.has("CellLayout")
-                val isI = fitsI && v.isClickable && (v is TextView || v is ImageView || c.has("Bubble", "Icon"))
-                if (isW || isF || isT || isG || isI) {
-                    val node = record(v) ?: return
-                    val lg = !fitsI || isW || isF
-                    items.add(Item(
-                        v, node, v.alpha, sx, sy,
-                        vx = ((Math.random() - 0.5) * 400).toFloat(),
-                        vy = (Math.random() * -250).toFloat(),
-                        vr = ((Math.random() - 0.5) * 180 * if (lg) 0.3f else 1f).toFloat(),
-                        rf = if (lg) 0.012f else 0.05f,
-                        bx = (loc[0] - rl[0]).toFloat(), by = (loc[1] - rl[1]).toFloat(), w = vw, h = vh
-                    ))
-                    return
-                }
-            }
-        }
-        if (v is ViewGroup) for (i in 0 until v.childCount) collect(v.getChildAt(i), rl)
-    }
-}
-// END
+                    while (i < n) { val m = items[i++]; m.x = m.rx * inv; m.y = m.ry * inv; 
