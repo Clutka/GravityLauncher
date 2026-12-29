@@ -1,15 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string-array name="xposed_scope">
+        <!-- OxygenOS / ColorOS / Realme UI -->
         <item>com.android.launcher</item>
         <item>com.oppo.launcher</item>
         <item>com.oneplus.launcher</item>
-        <item>com.android.launcher3</item>
+        <!-- Pixel / AOSP / Nothing / Motorola / Sony / ASUS -->
         <item>com.google.android.apps.nexuslauncher</item>
-        <item>com.sec.android.app.launcher</item>
-        <item>com.miui.home</item>
+        <item>com.android.launcher3</item>
         <item>com.nothing.launcher</item>
+        <item>com.motorola.launcher3</item>
+        <item>com.sonymobile.home</item>
+        <item>com.asus.launcher3</item>
+        <!-- Samsung One UI -->
+        <item>com.sec.android.app.launcher</item>
+        <!-- Xiaomi HyperOS / MIUI / POCO -->
+        <item>com.miui.home</item>
+        <item>com.mi.android.globallauncher</item>
+        <!-- Vivo / iQOO / Honor / Huawei -->
+        <item>com.bbk.launcher2</item>
+        <item>com.hihonor.android.launcher</item>
+        <item>com.huawei.android.launcher</item>
+        <!-- Сторонние лаунчеры -->
         <item>com.teslacoilsw.launcher</item>
         <item>app.lawnchair</item>
+        <item>app.lawnchair.play</item>
+        <item>ch.deletescape.lawnchair.plah</item>
+        <item>bitpit.launcher</item>
+        <item>ginlemon.flowerfree</item>
+        <item>projekt.launcher</item>
+        <item>com.microsoft.launcher</item>
+        <item>com.actionlauncher.playstore</item>
     </string-array>
 </resources>
