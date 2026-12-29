@@ -6,6 +6,7 @@ import android.animation.*
 import android.app.*
 import android.appwidget.AppWidgetHostView
 import android.content.*
+import android.content.pm.PackageManager
 import android.graphics.*
 import android.hardware.*
 import android.os.*
@@ -20,6 +21,16 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage
 import kotlin.math.*
 
 class GravityHook : IXposedHookLoadPackage {
+    companion object {
+        private val SKIP_PKGS = setOf(
+            "android",
+            "com.android.systemui",
+            "com.android.settings",
+            "com.android.phone",
+            "com.android.providers.settings"
+        )
+    }
+
     @Volatile var act: Activity? = null
     var hDec: View? = null
     var sm: SensorManager? = null; var km: KeyguardManager? = null; var pm: PowerManager? = null
@@ -29,7 +40,10 @@ class GravityHook : IXposedHookLoadPackage {
     val items = mutableListOf<It>()
     val sdk = Build.VERSION.SDK_INT; val VIS = View.VISIBLE; val INV = View.INVISIBLE
 
-    @Volatile var on = false; @Volatile var pau = true; @Volatile var topR = false; @Volatile var wFoc = false
+    var homePkg: String? = null
+    val homeActs = HashSet<String>()
+
+    @Volatile var on = false; @Volatile var pau = true
     @Volatile var locked = false; @Volatile var screenOn = true
     @Volatile var ax = 0f; @Volatile var ay = 9.8f
     @Volatile var focT = 0L; @Volatile var hits = 0
@@ -53,20 +67,47 @@ class GravityHook : IXposedHookLoadPackage {
     val mSc3 by lazy { mtd(SurfaceControl.Transaction::class.java, "setFrameRate", SurfaceControl::class.java, fc, ic) }
 
     inline fun ok(b: () -> Unit) { try { b() } catch (_: Throwable) {} }
+    fun log(msg: String) = ok { XposedBridge.log("GravityHook: $msg") }
     fun now() = System.currentTimeMillis()
     fun rn(a: Float, b: Float) = a + Math.random().toFloat() * (b - a)
     fun dec(k: Float, fs: Float): Float { val x = k * fs; return 1f / (1f + x + 0.5f * x * x) }
     fun String.has(s: String) = s.split('|').any { contains(it, true) }
     fun String.end(s: String) = s.split('|').any { endsWith(it) }
-    fun isL(a: Activity) = a.javaClass.name == "com.android.launcher.Launcher" || a.javaClass.simpleName == "Launcher"
     fun vib(v: View?, c: Int) { v?.performHapticFeedback(c, H.FLAG_IGNORE_VIEW_SETTING) }
     fun hide(m: It) { m.v.alpha = 0f; m.v.visibility = INV }
     fun fDead() = fRoot?.let { !it.isAttachedToWindow || it.visibility != VIS || it.alpha < 0.1f } == true
     fun updSys() { locked = km?.isKeyguardLocked == true; screenOn = pm?.isInteractive != false }
+
+    fun isL(a: Activity): Boolean {
+        val pkg = a.packageName ?: return false
+        if (homePkg != pkg) {
+            homePkg = pkg
+            homeActs.clear()
+            ok {
+                val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(pkg)
+                a.packageManager.queryIntentActivities(i, 0).forEach { ri ->
+                    ri.activityInfo?.let { ai ->
+                        ai.name?.let { homeActs.add(it) }
+                        ai.targetActivity?.let { homeActs.add(it) }
+                    }
+                }
+            }
+            log("init pkg=$pkg homeActs=$homeActs")
+        }
+        val cls = a.javaClass.name
+        if (cls in homeActs) return true
+        if (a.intent?.hasCategory(Intent.CATEGORY_HOME) == true) return true
+        val sn = a.javaClass.simpleName
+        return homeActs.isEmpty() &&
+            (sn.contains("Launcher", true) || sn.contains("Home", true)) &&
+            !cls.has("Settings|Picker|Preview|Wallpaper|Widget|Dialog|Search|Theme|Permission|AppInfo|Customize|Edit")
+    }
+
     fun desk(): Boolean {
-        if (pau || !topR || !wFoc || locked || !screenOn) return false
-        val a = act ?: return false; val d = a.window?.decorView ?: return false
-        return a.hasWindowFocus() && d.isAttachedToWindow && d.visibility == VIS && d.windowVisibility == VIS
+        if (pau || locked || !screenOn) return false
+        val a = act ?: return false
+        val d = a.window?.decorView ?: return false
+        return d.isAttachedToWindow && d.visibility == VIS && d.windowVisibility == VIS && a.hasWindowFocus()
     }
 
     val br = object : BroadcastReceiver() {
@@ -80,13 +121,26 @@ class GravityHook : IXposedHookLoadPackage {
         }
     }
 
-    fun sHandler(): Handler {
+    fun sHandler(): Handler? = runCatching {
         var h = sH
         if (h == null || sTh?.isAlive != true) {
             val t = HandlerThread("g_s", android.os.Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
             sTh = t; h = Handler(t.looper); sH = h
         }
-        return h
+        h
+    }.getOrNull()
+
+    fun regSensor(): Boolean {
+        val m = sm ?: return false
+        val s = m.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return false
+        m.unregisterListener(sL)
+        val h = sHandler()
+        if (h != null) {
+            if (runCatching { m.registerListener(sL, s, 10000, h) }.getOrDefault(false)) return true
+            if (runCatching { m.registerListener(sL, s, SensorManager.SENSOR_DELAY_GAME, h) }.getOrDefault(false)) return true
+        }
+        if (runCatching { m.registerListener(sL, s, SensorManager.SENSOR_DELAY_GAME) }.getOrDefault(false)) return true
+        return runCatching { m.registerListener(sL, s, SensorManager.SENSOR_DELAY_UI) }.getOrDefault(false)
     }
 
     data class It(
@@ -154,12 +208,14 @@ class GravityHook : IXposedHookLoadPackage {
 
     val sL = object : SensorEventListener {
         override fun onSensorChanged(e: SensorEvent) {
-            if (pau || !topR || !wFoc || locked || !screenOn) { hits = 0; return }
+            if (pau || locked || !screenOn) { hits = 0; return }
             val x = e.values[0]; val y = e.values[1]; val z = e.values[2]
             ax += (-x - ax) * 0.30f; ay += (y - ay) * 0.30f
             if (x * x + y * y + z * z > 340f) {
                 val t = now(); if (t - lHit > 300L) hits = 0; lHit = t; hits++
-                if (hits >= 2 && t - lShk > 1000L && t - focT > 650L) { hits = 0; lShk = t; act?.let { tog(it) } }
+                if (hits >= 2 && t - lShk > 1000L && t - focT > 650L) {
+                    hits = 0; lShk = t; act?.let { tog(it) }
+                }
             }
         }
         override fun onAccuracyChanged(s: Sensor?, a: Int) {}
@@ -240,7 +296,7 @@ class GravityHook : IXposedHookLoadPackage {
             v.draw(rc); done = true
         } catch (_: Throwable) {} finally { n.endRecording() }
         if (!done) { n.discardDisplayList(); return null }
-        n.setUseCompositingLayer(true, null); return n
+        ok { n.setUseCompositingLayer(true, null) }; return n
     }
 
     fun clean() {
@@ -309,8 +365,8 @@ class GravityHook : IXposedHookLoadPackage {
     fun sync(a: Activity) {
         if (desk()) {
             if (!reg) {
-                sm?.unregisterListener(sL)
-                sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { sm?.registerListener(sL, it, 10000, sHandler()); reg = true }
+                reg = regSensor()
+                if (!reg) log("sensor register failed")
             }
             val d = a.window?.decorView as? ViewGroup
             if (on && ov != null && d != null) {
@@ -319,11 +375,12 @@ class GravityHook : IXposedHookLoadPackage {
                 for (i in 0 until items.size) hide(items[i])
                 ov?.bringToFront(); ov?.invalidate(); hz(a, true); startL()
             }
-        } else { clrD(); stopL(); hz(a, false); hits = 0; sm?.unregisterListener(sL); reg = false }
+        } else { clrD(); stopL(); hz(a, false); hits = 0; ok { sm?.unregisterListener(sL) }; reg = false }
     }
 
     override fun handleLoadPackage(lp: XC_LoadPackage.LoadPackageParam) {
-        if (lp.packageName != "com.android.launcher") return
+        if (lp.packageName in SKIP_PKGS) return
+        log("loaded in ${lp.packageName} (sdk=$sdk)")
         fun hk(m: String, vararg t: Any, f: (XC_MethodHook.MethodHookParam) -> Unit) =
             XH.findAndHookMethod(Activity::class.java, m, *t, object : XC_MethodHook() {
                 override fun afterHookedMethod(p: MethodHookParam) = ok { f(p) }
@@ -331,41 +388,59 @@ class GravityHook : IXposedHookLoadPackage {
         hk("onResume") { p ->
             val a = p.thisObject as Activity
             if (isL(a)) {
-                val wp = pau; act = a; pau = false; topR = true; wFoc = a.hasWindowFocus()
-                if (wp || wFoc) focT = now()
+                val wp = pau; val prev = act
+                act = a; pau = false
+                if (wp || prev !== a || a.hasWindowFocus()) focT = now()
+                if (prev !== a) log("attached to ${a.javaClass.name}")
                 val d = a.window?.decorView as? ViewGroup; val dm = a.resources.displayMetrics
                 sw = if (d != null && d.width > 0) d.width.toFloat() else dm.widthPixels.toFloat()
                 sh = if (d != null && d.height > 0) d.height.toFloat() else dm.heightPixels.toFloat()
                 val c = a.applicationContext
-                if (sm == null) sm = c.getSystemService("sensor") as? SensorManager
-                if (km == null) km = c.getSystemService("keyguard") as? KeyguardManager
-                if (pm == null) pm = c.getSystemService("power") as? PowerManager
+                if (sm == null) sm = c.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+                if (km == null) km = c.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                if (pm == null) pm = c.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 updSys()
                 if (!brReg) ok {
-                    val f = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT) }
-                    if (sdk >= 33) c.registerReceiver(br, f, Context.RECEIVER_NOT_EXPORTED) else c.registerReceiver(br, f)
+                    val f = IntentFilter().apply {
+                        addAction(Intent.ACTION_SCREEN_OFF)
+                        addAction(Intent.ACTION_SCREEN_ON)
+                        addAction(Intent.ACTION_USER_PRESENT)
+                    }
+                    if (sdk >= 33) c.registerReceiver(br, f, Context.RECEIVER_EXPORTED) else c.registerReceiver(br, f)
                     brReg = true
                 }
                 if (d != null && d !== hDec) {
-                    hDec = d; d.viewTreeObserver.addOnWindowFocusChangeListener { f -> ok { wFoc = f; if (f) focT = now(); updSys(); act?.let { sync(it) } } }
+                    hDec = d
+                    d.viewTreeObserver.addOnWindowFocusChangeListener { f ->
+                        ok { if (f) focT = now(); updSys(); act?.let { sync(it) } }
+                    }
                 }
                 sync(a)
+                d?.postDelayed({ ok { if (act === a && !pau) { updSys(); sync(a) } } }, 300L)
             }
         }
-        ok { hk("onTopResumedActivityChanged", bc) { p -> val a = p.thisObject as Activity; if (isL(a)) { act = a; topR = p.args[0] as Boolean; if (topR) focT = now(); updSys(); sync(a) } } }
-        hk("onWindowFocusChanged", bc) { p -> val a = p.thisObject as Activity; if (isL(a)) { act = a; wFoc = p.args[0] as Boolean; if (wFoc) focT = now(); updSys(); sync(a) } }
+        ok {
+            hk("onWindowFocusChanged", bc) { p ->
+                val a = p.thisObject as Activity
+                if (isL(a)) {
+                    act = a
+                    if (p.args[0] as Boolean) focT = now()
+                    updSys(); sync(a)
+                }
+            }
+        }
         val off: (XC_MethodHook.MethodHookParam) -> Unit = { p ->
             val a = p.thisObject as Activity
-            if (a == act) {
-                pau = true; topR = false; wFoc = false
+            if (a === act) {
+                pau = true
                 if (!on && ov != null) clean() else sync(a)
             }
         }
         hk("onPause", f = off); hk("onStop", f = off)
         hk("onDestroy") { p ->
             val a = p.thisObject as Activity
-            if (a == act) {
-                clean(); sm?.unregisterListener(sL); reg = false
+            if (a === act) {
+                clean(); ok { sm?.unregisterListener(sL) }; reg = false
                 if (brReg) { ok { a.applicationContext.unregisterReceiver(br) }; brReg = false }
                 ok { sTh?.quitSafely() }; sTh = null; sH = null
                 act = null; hDec = null
@@ -376,19 +451,21 @@ class GravityHook : IXposedHookLoadPackage {
     fun tog(a: Activity) = a.runOnUiThread {
         ok {
             updSys()
-            if (act != a || !desk() || now() - focT < 650L) return@ok
+            if (act !== a || !desk() || now() - focT < 650L) return@ok
             if (on) { vib(a.window?.decorView, H.LONG_PRESS); reset(true) }
             else if (go(a)) { vib(a.window?.decorView, H.LONG_PRESS) }
+            else log("go() found 0 items")
         }
     }
 
     fun findF(v: View): ViewGroup? {
         if (v === ov || v.visibility != VIS || v.alpha < 0.1f) return null
         val c = v.javaClass.name
-        if (c.has("Workspace|Hotseat|AllApps|Recents|FolderIcon|ShortcutAndWidget")) return null
+        if (c.has("Workspace|Hotseat|AllApps|Recents|FolderIcon|ShortcutAndWidget|Taskbar|Drawer")) return null
         if (v is ViewGroup) {
             val tn = v.tag?.javaClass?.name ?: ""
-            if ((c.has("Folder") || tn.has("Folder")) && !c.has("Icon|Preview|Shortcut|Badge|Decor|DragLayer|Root") &&
+            if ((c.has("Folder") || tn.has("Folder")) &&
+                !c.has("Icon|Preview|Shortcut|Badge|Decor|DragLayer|Root|LargeFolder|BigFolder|SuperFolder") &&
                 v.width > sw * 0.45f && v.height > sh * 0.18f) {
                 val l = IntArray(2); v.getLocationOnScreen(l)
                 if (l[0] + v.width * 0.5f in 0f..sw && l[1] + v.height * 0.5f in 0f..sh) return v
@@ -413,7 +490,9 @@ class GravityHook : IXposedHookLoadPackage {
         topB = minT.coerceAtLeast(0f); botB = maxB.coerceAtMost(sh)
         val o = Ov(a); root.addView(o, ViewGroup.LayoutParams(-1, -1)); o.bringToFront(); ov = o
         for (m in items) hide(m)
-        hz(a, true); on = true; startL(); return true
+        hz(a, true); on = true; startL()
+        log("go() active: ${items.size} items (folder=${fRoot != null}, hz=$curHz)")
+        return true
     }
 
     fun reset(anim: Boolean) {
@@ -443,27 +522,44 @@ class GravityHook : IXposedHookLoadPackage {
         } else clean()
     }
 
+    fun hasVisual(v: View, depth: Int = 0): Boolean {
+        if (depth > 3 || v.visibility != VIS || v.alpha < 0.05f) return false
+        if (v is ImageView && v.drawable != null) return true
+        if (v is TextView && (!v.text.isNullOrEmpty() || v.compoundDrawables.any { it != null })) return true
+        if (v.background != null && v.width > 0 && v.height > 0 && depth > 0) return true
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) if (hasVisual(v.getChildAt(i), depth + 1)) return true
+        }
+        return false
+    }
+
     fun col(v: View, rl: IntArray, inF: Boolean) {
         if (v === ov || v.visibility != VIS || v.alpha < 0.1f) return
-        val w = v.width.toFloat(); val h = v.height.toFloat(); val c = v.javaClass.name
-        val skip = v is EditText || c.end("Workspace|Hotseat|DragLayer|CellLayout|PagedView|LauncherRootView|RecyclerView|GridView|ViewPager") ||
-            c.has("ShortcutAndWidget|AllApps|Recents|PageIndicator|Scrim|ResizeFrame|DragOutline|FolderName|FolderTitle|FolderPaged|FolderGrid|FolderContent|FolderFooter")
+        val c = v.javaClass.name
+        if (c.has("AllApps|Recents|Drawer|PageIndicator|Scrim|ResizeFrame|DragOutline|DropTarget|StatusBar|NavigationBar|PopupContainer|Taskbar|Overview")) return
+        val w = v.width.toFloat(); val h = v.height.toFloat()
+        val skip = v is EditText ||
+            c.end("Workspace|Hotseat|DragLayer|CellLayout|PagedView|LauncherRootView|RecyclerView|GridView|ViewPager|ViewPager2|ScrollView|HorizontalScrollView|GridLayout") ||
+            c.has("ShortcutAndWidget|FolderName|FolderTitle|FolderPaged|FolderGrid|FolderContent|FolderFooter|DockLayout|HotseatLayout|IconGrid")
         if (w > 40f && h > 40f && !skip) {
             val sx = v.scaleX; val sy = v.scaleY; val vw = w * abs(sx); val vh = h * abs(sy)
             val l = IntArray(2); v.getLocationOnScreen(l)
             val cx = l[0] + vw * 0.5f; val cy = l[1] + vh * 0.5f
-            val onS = cx in 0f..sw && cy in 40f..sh && l[0] >= -80 && l[0] + vw <= sw + 80
-            val fitL = vw <= sw * 1.1f && vh <= sh * 0.9f && vw * vh < sw * sh * 0.85f
-            val fitI = vw < sw * 0.45f && vh < sh * 0.25f
+            val onS = cx in 0f..sw && cy in 36f..sh && l[0] >= -90 && l[0] + vw <= sw + 90
+            val fitL = vw <= sw * 1.05f && vh <= sh * 0.85f && vw * vh < sw * sh * 0.80f
+            val fitI = vw < sw * 0.48f && vh < sh * 0.28f
             if (onS && (if (inF) fitI else fitL)) {
                 val pn = v.parent?.javaClass?.name ?: ""; val lp = v.layoutParams?.javaClass?.name ?: ""; val tn = v.tag?.javaClass?.name ?: ""
-                val isG = pn.has("ShortcutAndWidget") || lp.has("CellLayout") || (inF && pn.has("RecyclerView|GridView"))
-                val isW = !inF && (v is AppWidgetHostView || c.has("Widget|CardHost|Seedling|CardView"))
-                val isF = !inF && (c.has("FolderIcon") || (isG && c.has("Folder")))
-                val isT = if (inF) tn.has("ItemInfo|AppInfo|ShortcutInfo|WorkspaceItem") && !tn.has("Folder")
-                else ((tn.has("ItemInfo|AppInfo|ShortcutInfo|Widget|CardInfo|Seedling") && !tn.has("Folder")) || (isG && tn.has("Folder")))
+                val isW = !inF && (v is AppWidgetHostView || c.has("Widget|CardHost|Seedling|CardView|Smartspace|Qsb|SearchBox|ClockView|Weather"))
+                val isG = (pn.has("ShortcutAndWidget|CellLayout|Hotseat|Dock|FolderGrid|IconGrid") ||
+                    lp.has("CellLayout|Hotseat|Workspace") ||
+                    (inF && pn.has("RecyclerView|GridView|GridLayout"))) && (isW || (vw < sw * 0.96f && vh < sh * 0.72f))
+                val isF = !inF && (c.has("FolderIcon|LargeFolder|BigFolder|SuperFolder") || (isG && c.has("Folder")))
+                val isT = if (inF) tn.has("ItemInfo|AppInfo|ShortcutInfo|WorkspaceItem|IconInfo|LauncherItem") && !tn.has("Folder")
+                else ((tn.has("ItemInfo|AppInfo|ShortcutInfo|WorkspaceItem|Widget|CardInfo|Seedling|IconInfo|LauncherItem") && !tn.has("Folder")) || (isG && tn.has("Folder")))
                 val isTitle = inF && !isT && !isG && v is TextView && vh < vw * 0.75f
-                val isI = fitI && !isTitle && v.isClickable && (v is TextView || v is ImageView || c.has("Bubble|Icon"))
+                val clk = v.isClickable || v.hasOnClickListeners()
+                val isI = fitI && !isTitle && clk && (v is TextView || v is ImageView || c.has("Bubble|Icon|Shortcut|Tile") || (v is ViewGroup && v.childCount in 1..8 && hasVisual(v)))
                 if (isW || isF || isT || isG || isI) {
                     val bx = (l[0] - rl[0]).toFloat(); val by = (l[1] - rl[1]).toFloat()
                     val nd = rec(v, sx, sy, bx, by) ?: return; val lg = !fitI || isW || isF
