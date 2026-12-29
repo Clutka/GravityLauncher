@@ -36,6 +36,15 @@ class GravityHook : IXposedHookLoadPackage {
     private val items = mutableListOf<Item>()
     private var overlay: Overlay? = null
     private var retAnim: ValueAnimator? = null
+    private var dragged: Item? = null
+    private var grabOffX = 0f
+    private var grabOffY = 0f
+    private var downX = 0f
+    private var downY = 0f
+    private var downTime = 0L
+    private var isDragging = false
+    private var velTracker: VelocityTracker? = null
+
     private var sw = 1080f
     private var sh = 2400f
     private var topB = 110f
@@ -52,6 +61,7 @@ class GravityHook : IXposedHookLoadPackage {
 
     private inner class Overlay(ctx: Context) : View(ctx) {
         init { isClickable = false; isFocusable = false; translationZ = 9999f; elevation = 9999f }
+
         override fun onDraw(c: Canvas) {
             if (Build.VERSION.SDK_INT < 29 || !c.isHardwareAccelerated) return
             for (m in items) {
@@ -63,6 +73,83 @@ class GravityHook : IXposedHookLoadPackage {
                 c.restore()
             }
         }
+
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (!isActive || isPaused) return false
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    for (i in items.indices.reversed()) {
+                        val m = items[i]
+                        val lx = m.bx + m.x
+                        val ly = m.by + m.y
+                        if (e.x >= lx && e.x <= lx + m.w && e.y >= ly && e.y <= ly + m.h) {
+                            items.removeAt(i)
+                            items.add(m)
+                            dragged = m
+                            downX = e.x; downY = e.y; downTime = System.currentTimeMillis()
+                            isDragging = false
+                            grabOffX = e.x - lx; grabOffY = e.y - ly
+                            m.vx = 0f; m.vy = 0f; m.vRot = 0f
+                            velTracker?.recycle()
+                            velTracker = VelocityTracker.obtain().also { it.addMovement(e) }
+                            invalidate()
+                            return true
+                        }
+                    }
+                    return false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val m = dragged ?: return false
+                    velTracker?.addMovement(e)
+                    if (!isDragging && hypot(e.x - downX, e.y - downY) > 20f) {
+                        isDragging = true
+                        performHapticFeedback(
+                            HapticFeedbackConstants.CLOCK_TICK,
+                            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+                        )
+                    }
+                    if (isDragging) {
+                        val maxX = (sw - m.w).coerceAtLeast(0f)
+                        val maxY = (botB - m.h).coerceAtLeast(topB)
+                        val wx = (e.x - grabOffX).coerceIn(0f, maxX)
+                        val wy = (e.y - grabOffY).coerceIn(topB, maxY)
+                        m.x = wx - m.bx; m.y = wy - m.by
+                        m.vx = 0f; m.vy = 0f; m.vRot = 0f
+                        invalidate()
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val m = dragged ?: return false
+                    dragged = null
+                    velTracker?.addMovement(e)
+                    velTracker?.computeCurrentVelocity(1000, 6500f)
+                    val tvx = velTracker?.xVelocity ?: 0f
+                    val tvy = velTracker?.yVelocity ?: 0f
+                    velTracker?.recycle(); velTracker = null
+
+                    if (e.actionMasked == MotionEvent.ACTION_UP && !isDragging &&
+                        System.currentTimeMillis() - downTime < 350
+                    ) {
+                        try { m.v.performClick() } catch (_: Throwable) {}
+                    } else {
+                        m.vx = (tvx * 0.55f).coerceIn(-3500f, 3500f)
+                        m.vy = (tvy * 0.55f).coerceIn(-3500f, 3500f)
+                        val rotMul = if (m.rFac < 0.03f) 0.03f else 0.08f
+                        m.vRot = (tvx * rotMul).coerceIn(-450f, 450f)
+                    }
+                    isDragging = false
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    private fun clearDrag() {
+        dragged = null; isDragging = false
+        try { velTracker?.recycle() } catch (_: Throwable) {}
+        velTracker = null
     }
 
     private val sensorListener = object : SensorEventListener {
@@ -144,6 +231,7 @@ class GravityHook : IXposedHookLoadPackage {
     }
 
     private fun cleanup() {
+        clearDrag()
         stopLoop()
         retAnim?.let { if (it.isStarted || it.isRunning) try { it.cancel() } catch (_: Throwable) {} }
         retAnim = null
@@ -166,6 +254,7 @@ class GravityHook : IXposedHookLoadPackage {
                 val dt = rdt * 2f; val fs = rdt * 60f
                 val damp = 0.985f.pow(fs); val rDamp = 0.97f.pow(fs); val fric = 0.90f.pow(fs)
                 for (m in items) {
+                    if (m === dragged) continue
                     m.vx = (m.vx + ax * 220f * dt) * damp
                     m.vy = (m.vy + ay * 220f * dt) * damp
                     m.x += m.vx * dt; m.y += m.vy * dt
@@ -234,7 +323,7 @@ class GravityHook : IXposedHookLoadPackage {
                 try {
                     val a = p.thisObject as Activity
                     if (a == act) {
-                        isPaused = true; stopLoop(); restoreHz(a)
+                        isPaused = true; clearDrag(); stopLoop(); restoreHz(a)
                         sensorMgr?.unregisterListener(sensorListener)
                     }
                 } catch (_: Throwable) {}
@@ -275,7 +364,7 @@ class GravityHook : IXposedHookLoadPackage {
     }
 
     private fun resetIcons(anim: Boolean) {
-        isActive = false; stopLoop()
+        isActive = false; clearDrag(); stopLoop()
         if (anim && items.isNotEmpty() && overlay != null) {
             for (m in items) { m.rx = m.x; m.ry = m.y; m.rRot = m.rot }
             retAnim?.let { if (it.isStarted || it.isRunning) try { it.cancel() } catch (_: Throwable) {} }
@@ -334,14 +423,4 @@ class GravityHook : IXposedHookLoadPackage {
                         v, node, v.alpha, sx, sy,
                         vx = ((Math.random() - 0.5) * 400).toFloat(),
                         vy = (Math.random() * -250).toFloat(),
-                        vRot = ((Math.random() - 0.5) * 180 * if (lg) 0.3f else 1f).toFloat(),
-                        rFac = if (lg) 0.012f else 0.05f,
-                        bx = (loc[0] - rl[0]).toFloat(), by = (loc[1] - rl[1]).toFloat(), w = vw, h = vh
-                    ))
-                    return
-                }
-            }
-        }
-        if (v is ViewGroup) for (i in 0 until v.childCount) collect(v.getChildAt(i), rl)
-    }
-}
+                        vRot = ((Math.random() - 0.5) * 1
