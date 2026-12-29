@@ -2,16 +2,20 @@ package com.custom.gravitylauncher
 
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
-import android.animation.ObjectAnimator
-import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.appwidget.AppWidgetHostView
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Outline
+import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.RenderNode
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.HapticFeedbackConstants
@@ -38,8 +42,8 @@ class GravityHook : IXposedHookLoadPackage {
 
     private val handler by lazy { Handler(Looper.getMainLooper()) }
     private val physicsItems = mutableListOf<PhysicsItem>()
-    private val activeAnimators = mutableListOf<ObjectAnimator>()
-    private val savedClipStates = LinkedHashMap<ViewGroup, ClipState>()
+    private var overlayView: GravityOverlayView? = null
+    private var returnAnimator: ValueAnimator? = null
     private var screenWidth = 1080f
     private var screenHeight = 2400f
     private var topBound = 110f
@@ -47,32 +51,49 @@ class GravityHook : IXposedHookLoadPackage {
     private var isRunning = false
     private var currentActivity: Activity? = null
 
-    private data class ClipState(
-        val clipChildren: Boolean,
-        val clipToPadding: Boolean,
-        val clipToOutline: Boolean,
-        val clipBounds: Rect?,
-        val translationZ: Float
-    )
-
     private data class PhysicsItem(
         val view: View,
-        val origTx: Float,
-        val origTy: Float,
-        val origTz: Float,
-        val origRot: Float,
-        var x: Float,
-        var y: Float,
+        val node: RenderNode,
+        val origAlpha: Float,
+        val scaleX: Float,
+        val scaleY: Float,
+        var x: Float = 0f,
+        var y: Float = 0f,
         var vx: Float = 0f,
         var vy: Float = 0f,
         var rot: Float = 0f,
         var vRot: Float = 0f,
+        var retX: Float = 0f,
+        var retY: Float = 0f,
+        var retRot: Float = 0f,
         val rotFactor: Float = 0.05f,
-        val startScreenX: Float,
-        val startScreenY: Float,
+        val startX: Float,
+        val startY: Float,
         val width: Float,
         val height: Float
     )
+
+    private inner class GravityOverlayView(context: Context) : View(context) {
+        init {
+            isClickable = false
+            isFocusable = false
+            translationZ = 1000f
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            if (Build.VERSION.SDK_INT < 29 || !canvas.isHardwareAccelerated) return
+            for (item in physicsItems) {
+                canvas.save()
+                canvas.translate(item.startX + item.x, item.startY + item.y)
+                canvas.rotate(item.rot, item.width * 0.5f, item.height * 0.5f)
+                if (item.scaleX != 1f || item.scaleY != 1f) {
+                    canvas.scale(item.scaleX, item.scaleY)
+                }
+                canvas.drawRenderNode(item.node)
+                canvas.restore()
+            }
+        }
+    }
 
     private val sensorListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
@@ -88,6 +109,7 @@ class GravityHook : IXposedHookLoadPackage {
                 currentActivity?.let { toggleGravity(it) }
             }
         }
+
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
     }
 
@@ -107,60 +129,75 @@ class GravityHook : IXposedHookLoadPackage {
         }
     }
 
-    private fun disableParentClippingAndElevate(root: ViewGroup) {
-        for (item in physicsItems) {
-            item.view.translationZ = item.origTz + 40f
-            var parent = item.view.parent
-            while (parent is ViewGroup) {
-                if (!savedClipStates.containsKey(parent)) {
-                    savedClipStates[parent] = ClipState(
-                        parent.clipChildren, parent.clipToPadding,
-                        parent.clipToOutline, parent.clipBounds?.let { Rect(it) }, parent.translationZ
-                    )
-                }
-                parent.clipChildren = false
-                parent.clipToPadding = false
-                if (parent != root) {
-                    if (parent.clipToOutline) parent.clipToOutline = false
-                    if (parent.clipBounds != null) parent.clipBounds = null
-                    val pName = parent.javaClass.name
-                    if (pName.contains("Hotseat", true) || pName.contains("Dock", true)) {
-                        parent.translationZ = (savedClipStates[parent]?.translationZ ?: 0f) + 50f
+    private fun recordView(view: View): RenderNode? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        val w = view.width
+        val h = view.height
+        if (w <= 0 || h <= 0) return null
+        val node = RenderNode("gravity_item")
+        node.setPosition(0, 0, w, h)
+        node.alpha = view.alpha
+        val rc = node.beginRecording(w, h)
+        var ok = false
+        try {
+            if (view.clipToOutline) {
+                try {
+                    val outline = Outline()
+                    view.outlineProvider?.getOutline(view, outline)
+                    val rect = Rect()
+                    if (outline.getRect(rect) && !rect.isEmpty) {
+                        val r = outline.radius
+                        if (r > 0f) {
+                            val path = Path()
+                            path.addRoundRect(
+                                rect.left.toFloat(), rect.top.toFloat(),
+                                rect.right.toFloat(), rect.bottom.toFloat(),
+                                r, r, Path.Direction.CW
+                            )
+                            rc.clipPath(path)
+                        } else {
+                            rc.clipRect(rect)
+                        }
                     }
-                }
-                parent.invalidate()
-                if (parent == root) break
-                parent = parent.parent
+                } catch (_: Throwable) {}
             }
+            if (view.scrollX != 0 || view.scrollY != 0) {
+                rc.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
+            }
+            view.draw(rc)
+            ok = true
+        } catch (_: Throwable) {
+        } finally {
+            node.endRecording()
         }
+        if (!ok) {
+            node.discardDisplayList()
+            return null
+        }
+        return node
     }
 
-    private fun restoreParentClippingAndZ() {
-        for ((group, state) in savedClipStates) {
-            try {
-                group.clipChildren = state.clipChildren
-                group.clipToPadding = state.clipToPadding
-                group.clipToOutline = state.clipToOutline
-                group.clipBounds = state.clipBounds?.let { Rect(it) }
-                group.translationZ = state.translationZ
-                group.invalidate()
-            } catch (_: Throwable) {}
+    private fun cleanupOverlayAndRestore() {
+        val anim = returnAnimator
+        returnAnimator = null
+        if (anim != null && (anim.isStarted || anim.isRunning)) {
+            try { anim.cancel() } catch (_: Throwable) {}
         }
-        savedClipStates.clear()
-    }
-
-    private fun finishReturnAnimations() {
-        val copy = activeAnimators.toList()
-        activeAnimators.clear()
-        for (a in copy) {
-            try { if (a.isStarted || a.isRunning) a.end() } catch (_: Throwable) {}
+        for (item in physicsItems) {
+            try { item.view.alpha = item.origAlpha } catch (_: Throwable) {}
+            try { if (Build.VERSION.SDK_INT >= 29) item.node.discardDisplayList() } catch (_: Throwable) {}
         }
-        if (!isGravityActive) restoreParentClippingAndZ()
+        physicsItems.clear()
+        val ov = overlayView
+        overlayView = null
+        if (ov != null) {
+            try { (ov.parent as? ViewGroup)?.removeView(ov) } catch (_: Throwable) {}
+        }
     }
 
     private val physicsRunnable = object : Runnable {
         override fun run() {
-            if (!isGravityActive || currentActivity == null) {
+            if (!isGravityActive || currentActivity == null || overlayView == null) {
                 isRunning = false
                 return
             }
@@ -171,7 +208,6 @@ class GravityHook : IXposedHookLoadPackage {
                 val damping = 0.985f
 
                 for (item in physicsItems) {
-                    if (!item.view.isAttachedToWindow) continue
                     item.vx = (item.vx + accelX * gravityScale * dt) * damping
                     item.vy = (item.vy + accelY * gravityScale * dt) * damping
                     item.x += item.vx * dt
@@ -179,19 +215,19 @@ class GravityHook : IXposedHookLoadPackage {
                     item.rot += item.vRot * dt
                     item.vRot *= 0.97f
 
-                    val worldX = item.startScreenX + item.x
-                    val worldY = item.startScreenY + item.y
+                    val worldX = item.startX + item.x
+                    val worldY = item.startY + item.y
 
                     val maxWorldX = (screenWidth - item.width).coerceAtLeast(0f)
                     if (maxWorldX <= 0f) {
-                        item.x = -item.startScreenX; item.vx = 0f
+                        item.x = 0f; item.vx = 0f
                     } else if (worldX < 0f) {
-                        item.x = -item.startScreenX
+                        item.x = -item.startX
                         triggerBounceHaptic(abs(item.vx))
                         item.vx = abs(item.vx) * bounce
                         item.vRot += item.vy * item.rotFactor
                     } else if (worldX > maxWorldX) {
-                        item.x = maxWorldX - item.startScreenX
+                        item.x = maxWorldX - item.startX
                         triggerBounceHaptic(abs(item.vx))
                         item.vx = -abs(item.vx) * bounce
                         item.vRot -= item.vy * item.rotFactor
@@ -199,23 +235,20 @@ class GravityHook : IXposedHookLoadPackage {
 
                     val maxWorldY = (bottomBound - item.height).coerceAtLeast(topBound)
                     if (maxWorldY <= topBound) {
-                        item.y = topBound - item.startScreenY; item.vy = 0f
+                        item.y = topBound - item.startY; item.vy = 0f
                     } else if (worldY < topBound) {
-                        item.y = topBound - item.startScreenY
+                        item.y = topBound - item.startY
                         triggerBounceHaptic(abs(item.vy))
                         item.vy = abs(item.vy) * bounce
                     } else if (worldY > maxWorldY) {
-                        item.y = maxWorldY - item.startScreenY
+                        item.y = maxWorldY - item.startY
                         triggerBounceHaptic(abs(item.vy))
                         item.vy = -abs(item.vy) * bounce
                         item.vx *= 0.90f
                         item.vRot += item.vx * (item.rotFactor * 0.8f)
                     }
-
-                    item.view.translationX = item.origTx + item.x
-                    item.view.translationY = item.origTy + item.y
-                    item.view.rotation = item.origRot + item.rot
                 }
+                overlayView?.invalidate()
             } catch (_: Throwable) {
                 resetIcons(false)
                 return
@@ -255,7 +288,7 @@ class GravityHook : IXposedHookLoadPackage {
                     val activity = param.thisObject as Activity
                     if (activity == currentActivity) {
                         sensorManager?.unregisterListener(sensorListener)
-                        if (isGravityActive) resetIcons(false) else finishReturnAnimations()
+                        resetIcons(false)
                         currentActivity = null
                     }
                 } catch (_: Throwable) {}
@@ -268,10 +301,16 @@ class GravityHook : IXposedHookLoadPackage {
             try {
                 if (currentActivity != activity) return@runOnUiThread
                 if (isGravityActive) {
-                    activity.window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
+                    activity.window.decorView.performHapticFeedback(
+                        HapticFeedbackConstants.LONG_PRESS,
+                        HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+                    )
                     resetIcons(true)
                 } else if (startGravity(activity)) {
-                    activity.window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
+                    activity.window.decorView.performHapticFeedback(
+                        HapticFeedbackConstants.LONG_PRESS,
+                        HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+                    )
                 }
             } catch (_: Throwable) {
                 resetIcons(false)
@@ -280,26 +319,37 @@ class GravityHook : IXposedHookLoadPackage {
     }
 
     private fun startGravity(activity: Activity): Boolean {
+        if (Build.VERSION.SDK_INT < 29) return false
         val root = activity.window?.decorView as? ViewGroup ?: return false
-        finishReturnAnimations()
+        cleanupOverlayAndRestore()
+
         if (root.width > 0 && root.height > 0) {
             screenWidth = root.width.toFloat()
             screenHeight = root.height.toFloat()
         }
-        physicsItems.clear()
-        collectItems(root)
+        val rootLoc = IntArray(2)
+        root.getLocationOnScreen(rootLoc)
+
+        collectItems(root, rootLoc)
         if (physicsItems.isEmpty()) return false
 
         var minTop = 110f
         var maxBottom = screenHeight - 60f
         for (item in physicsItems) {
-            if (item.startScreenY < minTop) minTop = item.startScreenY
-            if (item.startScreenY + item.height > maxBottom) maxBottom = item.startScreenY + item.height
+            if (item.startY < minTop) minTop = item.startY
+            if (item.startY + item.height > maxBottom) maxBottom = item.startY + item.height
         }
         topBound = minTop.coerceAtLeast(0f)
         bottomBound = maxBottom.coerceAtMost(screenHeight)
 
-        disableParentClippingAndElevate(root)
+        val ov = GravityOverlayView(activity)
+        root.addView(ov, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        overlayView = ov
+
+        for (item in physicsItems) {
+            item.view.alpha = 0f
+        }
+
         isGravityActive = true
         if (!isRunning) {
             isRunning = true
@@ -312,115 +362,131 @@ class GravityHook : IXposedHookLoadPackage {
         isGravityActive = false
         isRunning = false
         handler.removeCallbacks(physicsRunnable)
-        val copy = activeAnimators.toList()
-        activeAnimators.clear()
-        for (a in copy) {
-            try { if (a.isStarted || a.isRunning) a.end() } catch (_: Throwable) {}
-        }
 
-        if (animate && physicsItems.isNotEmpty()) {
-            val spring = OvershootInterpolator(1.2f)
-            val batch = mutableListOf<ObjectAnimator>()
+        if (animate && physicsItems.isNotEmpty() && overlayView != null) {
             for (item in physicsItems) {
-                if (!item.view.isAttachedToWindow) {
-                    item.view.translationX = item.origTx; item.view.translationY = item.origTy
-                    item.view.translationZ = item.origTz; item.view.rotation = item.origRot
-                    continue
+                item.retX = item.x
+                item.retY = item.y
+                item.retRot = item.rot
+            }
+            val prev = returnAnimator
+            returnAnimator = null
+            if (prev != null && (prev.isStarted || prev.isRunning)) {
+                try { prev.cancel() } catch (_: Throwable) {}
+            }
+            returnAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 450L
+                interpolator = OvershootInterpolator(1.2f)
+                addUpdateListener { anim ->
+                    val inv = 1f - (anim.animatedValue as Float)
+                    for (item in physicsItems) {
+                        item.x = item.retX * inv
+                        item.y = item.retY * inv
+                        item.rot = item.retRot * inv
+                    }
+                    overlayView?.invalidate()
                 }
-                val anim = ObjectAnimator.ofPropertyValuesHolder(
-                    item.view,
-                    PropertyValuesHolder.ofFloat(View.TRANSLATION_X, item.origTx),
-                    PropertyValuesHolder.ofFloat(View.TRANSLATION_Y, item.origTy),
-                    PropertyValuesHolder.ofFloat(View.TRANSLATION_Z, item.origTz),
-                    PropertyValuesHolder.ofFloat(View.ROTATION, item.origRot)
-                ).apply {
-                    duration = 450
-                    interpolator = spring
-                    addListener(object : AnimatorListenerAdapter() {
-                        override fun onAnimationEnd(animation: Animator) {
-                            activeAnimators.remove(this@apply)
-                            if (activeAnimators.isEmpty() && !isGravityActive) restoreParentClippingAndZ()
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (returnAnimator == animation) {
+                            cleanupOverlayAndRestore()
                         }
-                    })
-                }
-                batch.add(anim)
+                    }
+                })
+                start()
             }
-            activeAnimators.addAll(batch)
-            for (a in batch) a.start()
-            if (activeAnimators.isEmpty()) restoreParentClippingAndZ()
         } else {
-            for (item in physicsItems) {
-                try {
-                    item.view.translationX = item.origTx; item.view.translationY = item.origTy
-                    item.view.translationZ = item.origTz; item.view.rotation = item.origRot
-                } catch (_: Throwable) {}
-            }
-            restoreParentClippingAndZ()
+            cleanupOverlayAndRestore()
         }
-        physicsItems.clear()
     }
 
-    private fun isExcluded(c: String): Boolean {
-        return c.contains("Overlay", true) || c.contains("Outline", true) ||
-            c.contains("Preview", true) || c.contains("Indicator", true) ||
-            c.contains("Divider", true) || c.contains("Shadow", true) ||
-            c.contains("Blur", true) || c.contains("Resize", true)
+    private fun isHardContainer(c: String): Boolean {
+        return c.endsWith("Workspace") || c.endsWith("Hotseat") ||
+            c.endsWith("DragLayer") || c.endsWith("CellLayout") ||
+            c.contains("ShortcutAndWidget", true) || c.endsWith("PagedView") ||
+            c.endsWith("LauncherRootView") || c.contains("AllApps", true) ||
+            c.contains("Recents", true) || c.contains("PageIndicator", true) ||
+            c.contains("Scrim", true) || c.contains("ResizeFrame", true) ||
+            c.contains("DragOutline", true)
     }
 
-    private fun isFolder(c: String): Boolean {
-        return c.contains("FolderIcon", true) || c.contains("BigFolder", true) ||
-            c.contains("LargeFolder", true) || c.contains("EnlargeFolder", true) ||
-            c.contains("CustomFolder", true) || c.contains("OplusFolder", true)
+    private fun hasItemTag(view: View): Boolean {
+        val t = view.tag?.javaClass?.name ?: return false
+        return t.contains("ItemInfo", true) || t.contains("AppInfo", true) ||
+            t.contains("ShortcutInfo", true) || t.contains("FolderInfo", true) ||
+            t.contains("WidgetInfo", true) || t.contains("AppWidget", true) ||
+            t.contains("CardWidget", true) || t.contains("CardInfo", true) ||
+            t.contains("Seedling", true)
     }
 
-    private fun isWidget(view: View, c: String): Boolean {
-        if (view is AppWidgetHostView) return true
-        if (c.contains("Container", true) || c.contains("Layout", true) ||
-            c.contains("Layer", true) || c.contains("Workspace", true) ||
-            c.contains("Hotseat", true) || c.contains("Sheet", true) ||
-            c.contains("Picker", true) || c.contains("Tray", true)
-        ) return false
-        return c.contains("WidgetHost", true) || c.contains("CardWidget", true) ||
-            c.contains("CardHost", true) || c.contains("SeedlingCard", true) ||
-            c.contains("WidgetView", true) || c.contains("AppWidget", true)
-    }
-
-    private fun collectItems(view: View) {
-        if (view.visibility != View.VISIBLE || view.alpha < 0.1f) return
-        val loc = IntArray(2)
-        view.getLocationOnScreen(loc)
+    private fun collectItems(view: View, rootLoc: IntArray) {
+        if (view === overlayView || view.visibility != View.VISIBLE || view.alpha < 0.1f) return
         val w = view.width.toFloat()
         val h = view.height.toFloat()
         val c = view.javaClass.name
-        val pName = view.parent?.javaClass?.name ?: ""
-        val isGridChild = pName.contains("ShortcutAndWidgetContainer", true)
 
-        if (!isExcluded(c) && w > 40f && h > 40f) {
-            val onScreen = loc[0] >= -25 && loc[0] + w <= screenWidth + 25 &&
-                loc[1] >= 40 && loc[1] + h <= screenHeight + 25
-            if (onScreen) {
-                val fitsLarge = w <= screenWidth * 0.98f && h <= screenHeight * 0.78f && (w * h) < (screenWidth * screenHeight * 0.72f)
-                val fitsIcon = w < screenWidth * 0.45f && h < screenHeight * 0.25f
-                val isF = fitsLarge && isFolder(c)
-                val isW = fitsLarge && isWidget(view, c)
-                val isG = fitsLarge && isGridChild
-                val isI = fitsIcon && view.isClickable && (view is TextView || view is ImageView || c.contains("Bubble", true) || c.contains("Icon", true))
-                if (isF || isW || isG || isI) {
-                    val large = !fitsIcon || isW || isF
+        if (w > 40f && h > 40f && !isHardContainer(c)) {
+            val sx = view.scaleX
+            val sy = view.scaleY
+            val visW = w * abs(sx)
+            val visH = h * abs(sy)
+            val loc = IntArray(2)
+            view.getLocationOnScreen(loc)
+
+            val cx = loc[0] + visW * 0.5f
+            val cy = loc[1] + visH * 0.5f
+            val onScreen = cx > 0f && cx < screenWidth && cy > 40f && cy < screenHeight &&
+                loc[0] >= -80 && loc[0] + visW <= screenWidth + 80
+
+            val fitsLarge = visW <= screenWidth * 1.08f && visH <= screenHeight * 0.85f &&
+                (visW * visH) < (screenWidth * screenHeight * 0.80f)
+            val fitsIcon = visW < screenWidth * 0.45f && visH < screenHeight * 0.25f
+
+            if (onScreen && fitsLarge) {
+                val pName = view.parent?.javaClass?.name ?: ""
+                val lpName = view.layoutParams?.javaClass?.name ?: ""
+                val isGridItem = pName.contains("ShortcutAndWidget", true) || lpName.contains("CellLayout", true)
+                val isTagItem = hasItemTag(view)
+                val isWidget = view is AppWidgetHostView || c.contains("WidgetHost", true) ||
+                    c.contains("CardWidget", true) || c.contains("CardHost", true) ||
+                    c.contains("SeedlingCard", true) || c.contains("AppWidget", true)
+                val isFolder = c.contains("FolderIcon", true) || c.contains("BigFolder", true) ||
+                    c.contains("LargeFolder", true) || c.contains("EnlargeFolder", true) ||
+                    c.contains("CustomFolder", true) || c.contains("OplusFolder", true)
+                val isIcon = fitsIcon && view.isClickable && (
+                    view is TextView || view is ImageView ||
+                        c.contains("Bubble", true) || c.contains("Icon", true)
+                    )
+
+                if (isTagItem || isWidget || isFolder || isGridItem || isIcon) {
+                    val node = recordView(view) ?: return
+                    val large = !fitsIcon || isWidget || isFolder
                     physicsItems.add(
                         PhysicsItem(
-                            view, view.translationX, view.translationY, view.translationZ, view.rotation,
-                            0f, 0f, ((Math.random() - 0.5) * 400).toFloat(), (Math.random() * -250).toFloat(),
-                            0f, ((Math.random() - 0.5) * 180 * if (large) 0.35f else 1f).toFloat(),
-                            if (large) 0.015f else 0.05f, loc[0].toFloat(), loc[1].toFloat(), w, h
+                            view = view,
+                            node = node,
+                            origAlpha = view.alpha,
+                            scaleX = sx,
+                            scaleY = sy,
+                            vx = ((Math.random() - 0.5) * 400).toFloat(),
+                            vy = (Math.random() * -250).toFloat(),
+                            vRot = ((Math.random() - 0.5) * 180 * if (large) 0.30f else 1f).toFloat(),
+                            rotFactor = if (large) 0.012f else 0.05f,
+                            startX = (loc[0] - rootLoc[0]).toFloat(),
+                            startY = (loc[1] - rootLoc[1]).toFloat(),
+                            width = visW,
+                            height = visH
                         )
                     )
                     return
                 }
             }
         }
+
         if (view is ViewGroup) {
-            for (i in 0 until view.childCount) collectItems(view.getChildAt(i))
+            for (i in 0 until view.childCount) {
+                collectItems(view.getChildAt(i), rootLoc)
+            }
         }
     }
 }
