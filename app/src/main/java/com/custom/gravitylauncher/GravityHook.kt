@@ -1,618 +1,766 @@
-@file:Suppress("DEPRECATION", "NewApi")
-
 package com.custom.gravitylauncher
 
-import android.animation.*
-import android.app.*
+import android.app.Activity
+import android.app.Instrumentation
 import android.appwidget.AppWidgetHostView
-import android.content.*
-import android.graphics.*
-import android.hardware.*
-import android.os.*
-import android.view.*
-import android.view.HapticFeedbackConstants as H
-import android.view.MotionEvent as M
-import android.view.animation.OvershootInterpolator
-import android.widget.*
-import de.robv.android.xposed.*
-import de.robv.android.xposed.XposedHelpers as XH
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RenderNode
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.Build
+import android.os.SystemClock
+import android.view.Choreographer
+import android.view.MotionEvent
+import android.view.Surface
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.TextView
+import de.robv.android.xposed.IXposedHookLoadPackage
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
-import kotlin.math.*
+import java.lang.ref.WeakReference
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 
 class GravityHook : IXposedHookLoadPackage {
+
     companion object {
-        private val SKIP_PKGS = setOf(
-            "android",
-            "com.android.systemui",
-            "com.android.settings",
-            "com.android.phone",
-            "com.android.providers.settings"
-        )
+        private const val TAG = "GravityLauncher"
+        private const val SHAKE_THRESHOLD = 14.5f
+        private const val SHAKE_WINDOW_MS = 900L
+        private const val SHAKE_COOLDOWN_MS = 1200L
+        private const val GRAVITY_SCALE = 260f
+        private const val BOUNCE = 0.52f
+        private const val FRICTION = 0.992f
+        private const val ANGULAR_FRICTION = 0.96f
     }
 
-    @Volatile var act: Activity? = null
-    var hDec: View? = null
-    var sm: SensorManager? = null; var km: KeyguardManager? = null; var pm: PowerManager? = null
-    var ov: Ov? = null; var fRoot: View? = null
-    var retA: ValueAnimator? = null; var drag: It? = null; var vt: VelocityTracker? = null
-    var sTh: HandlerThread? = null; var sH: Handler? = null
-    val items = mutableListOf<It>()
-    val sdk = Build.VERSION.SDK_INT; val VIS = View.VISIBLE; val INV = View.INVISIBLE
+    private var currentActivityRef: WeakReference<Activity>? = null
+    private var controller: GravityController? = null
 
-    var homePkg: String? = null
-    val homeActs = HashSet<String>()
+    override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
+        if (lpparam.packageName == "android" || lpparam.packageName == "com.android.systemui") return
 
-    @Volatile var on = false; @Volatile var pau = true
-    @Volatile var locked = false; @Volatile var screenOn = true
-    @Volatile var rot = Surface.ROTATION_0
-    @Volatile var ax = 0f; @Volatile var ay = 9.8f
-    @Volatile var focT = 0L; @Volatile var hits = 0
-
-    var reg = false; var run = false; var bst = false; var drg = false; var brReg = false
-    var oHz = 0f; var oMode = 0; var curHz = 0f; var curMode = 0
-    var lShk = 0L; var lHit = 0L; var lHap = 0L; var lFr = 0L; var lHz = 0L; var dT = 0L
-    var gx0 = 0f; var gy0 = 0f; var dx0 = 0f; var dy0 = 0f
-    var sw = 1080f; var sh = 2400f; var topB = 110f; var botB = 2340f
-
-    val ch by lazy { Choreographer.getInstance() }
-    val fc = Float::class.java; val ic = Int::class.java; val bc = Boolean::class.java
-    val velObj: Any = 5000f
-    fun mtd(c: Class<*>, n: String, vararg p: Class<*>) = runCatching { c.getMethod(n, *p) }.getOrNull()
-    val mReq by lazy { mtd(View::class.java, "setRequestedFrameRate", fc) }
-    val mVel by lazy { mtd(View::class.java, "setFrameContentVelocity", fc) }
-    val mArr by lazy { mtd(Window::class.java, "setFrameRatePowerSavingsBalanced", bc) }
-    val mS3 by lazy { mtd(Surface::class.java, "setFrameRate", fc, ic, ic) }
-    val mS2 by lazy { mtd(Surface::class.java, "setFrameRate", fc, ic) }
-    val mSc4 by lazy { mtd(SurfaceControl.Transaction::class.java, "setFrameRate", SurfaceControl::class.java, fc, ic, ic) }
-    val mSc3 by lazy { mtd(SurfaceControl.Transaction::class.java, "setFrameRate", SurfaceControl::class.java, fc, ic) }
-
-    inline fun ok(b: () -> Unit) { try { b() } catch (_: Throwable) {} }
-    fun log(msg: String) = ok { XposedBridge.log("GravityHook: $msg") }
-    fun now() = System.currentTimeMillis()
-    fun rn(a: Float, b: Float) = a + Math.random().toFloat() * (b - a)
-    fun dec(k: Float, fs: Float): Float { val x = k * fs; return 1f / (1f + x + 0.5f * x * x) }
-    fun String.has(s: String) = s.split('|').any { contains(it, true) }
-    fun String.end(s: String) = s.split('|').any { endsWith(it) }
-    fun vib(v: View?, c: Int) { v?.performHapticFeedback(c, H.FLAG_IGNORE_VIEW_SETTING) }
-    fun hide(m: It) { m.v.alpha = 0f; m.v.visibility = INV }
-    fun fDead() = fRoot?.let { !it.isAttachedToWindow || it.visibility != VIS || it.alpha < 0.1f } == true
-    fun updSys() { locked = km?.isKeyguardLocked == true; screenOn = pm?.isInteractive != false }
-    fun updRot(a: Activity) = ok {
-        val d = if (sdk >= 30) a.display else a.windowManager.defaultDisplay
-        if (d != null) rot = d.rotation
-    }
-
-    fun isL(a: Activity): Boolean {
-        val pkg = a.packageName ?: return false
-        if (homePkg != pkg) {
-            homePkg = pkg
-            homeActs.clear()
-            ok {
-                val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(pkg)
-                a.packageManager.queryIntentActivities(i, 0).forEach { ri ->
-                    ri.activityInfo?.let { ai ->
-                        ai.name?.let { homeActs.add(it) }
-                        ai.targetActivity?.let { homeActs.add(it) }
+        try {
+            XposedHelpers.findAndHookMethod(
+                Instrumentation::class.java,
+                "callActivityOnResume",
+                Activity::class.java,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val activity = param.args[0] as? Activity ?: return
+                        attachIfLauncher(activity)
                     }
                 }
-            }
-            log("init pkg=$pkg homeActs=$homeActs")
-        }
-        val cls = a.javaClass.name
-        if (cls in homeActs) return true
-        if (a.intent?.hasCategory(Intent.CATEGORY_HOME) == true) return true
-        val sn = a.javaClass.simpleName
-        return homeActs.isEmpty() &&
-            (sn.contains("Launcher", true) || sn.contains("Home", true)) &&
-            !cls.has("Settings|Picker|Preview|Wallpaper|Widget|Dialog|Search|Theme|Permission|AppInfo|Customize|Edit|Backup|Store")
-    }
+            )
 
-    fun desk(): Boolean {
-        if (pau || locked || !screenOn) return false
-        val a = act ?: return false
-        val d = a.window?.decorView ?: return false
-        return d.isAttachedToWindow && d.visibility == VIS && d.windowVisibility == VIS && a.hasWindowFocus()
-    }
-
-    val br = object : BroadcastReceiver() {
-        override fun onReceive(c: Context?, i: Intent?) {
-            when (i?.action) {
-                Intent.ACTION_SCREEN_OFF -> { screenOn = false; locked = true }
-                Intent.ACTION_SCREEN_ON -> { screenOn = true; locked = km?.isKeyguardLocked == true }
-                Intent.ACTION_USER_PRESENT -> { screenOn = true; locked = false; focT = now() }
-            }
-            act?.let { sync(it) }
-        }
-    }
-
-    fun sHandler(): Handler? = runCatching {
-        var h = sH
-        if (h == null || sTh?.isAlive != true) {
-            val t = HandlerThread("g_s", android.os.Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
-            sTh = t; h = Handler(t.looper); sH = h
-        }
-        h
-    }.getOrNull()
-
-    fun regSensor(): Boolean {
-        val m = sm ?: return false
-        val s = m.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return false
-        m.unregisterListener(sL)
-        val h = sHandler()
-        if (h != null) {
-            if (runCatching { m.registerListener(sL, s, 10000, h) }.getOrDefault(false)) return true
-            if (runCatching { m.registerListener(sL, s, SensorManager.SENSOR_DELAY_GAME, h) }.getOrDefault(false)) return true
-        }
-        if (runCatching { m.registerListener(sL, s, SensorManager.SENSOR_DELAY_GAME) }.getOrDefault(false)) return true
-        return runCatching { m.registerListener(sL, s, SensorManager.SENSOR_DELAY_UI) }.getOrDefault(false)
-    }
-
-    data class It(
-        val v: View, val nd: RenderNode, val a0: Float, val v0: Int, val isFld: Boolean,
-        var x: Float = 0f, var y: Float = 0f, var vx: Float = 0f, var vy: Float = 0f,
-        var r: Float = 0f, var vr: Float = 0f, var rx: Float = 0f, var ry: Float = 0f, var rr: Float = 0f,
-        val rf: Float, val gm: Float, val bnc: Float, val ka: Float, val kf: Float, val kr: Float,
-        val bx: Float, val by: Float, val w: Float, val h: Float
-    )
-
-    inner class Ov(c: Context) : View(c) {
-        init { isClickable = false; isFocusable = false; translationZ = 9999f; elevation = 9999f; setWillNotDraw(false) }
-        override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
-            super.onSizeChanged(w, h, ow, oh)
-            if (ow > 0 && oh > 0 && (w != ow || h != oh) && (on || retA != null)) clean()
-        }
-        override fun onDraw(c: Canvas) {
-            if (sdk < 29 || !c.isHardwareAccelerated) return
-            mVel?.let { ok { it.invoke(this, velObj) } }
-            val n = items.size
-            for (i in 0 until n) c.drawRenderNode(items[i].nd)
-        }
-        override fun onTouchEvent(e: M): Boolean {
-            if (!on || !desk()) return false
-            when (e.actionMasked) {
-                M.ACTION_DOWN -> {
-                    for (i in items.size - 1 downTo 0) {
-                        val m = items[i]; val lx = m.bx + m.x; val ly = m.by + m.y
-                        if (e.x in lx..(lx + m.w) && e.y in ly..(ly + m.h)) {
-                            items.removeAt(i); items.add(m); drag = m; dx0 = e.x; dy0 = e.y; dT = now(); drg = false
-                            gx0 = e.x - lx; gy0 = e.y - ly; m.vx = 0f; m.vy = 0f; m.vr = 0f
-                            vt?.recycle(); vt = VelocityTracker.obtain().also { it.addMovement(e) }; invalidate(); return true
+            XposedHelpers.findAndHookMethod(
+                Instrumentation::class.java,
+                "callActivityOnNewIntent",
+                Activity::class.java,
+                Intent::class.java,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val activity = param.args[0] as? Activity ?: return
+                        if (controller?.isSameActivity(activity) == true && controller?.isActive == true) {
+                            controller?.stop(animated = true)
                         }
                     }
-                    return false
                 }
-                M.ACTION_MOVE -> {
-                    val m = drag ?: return false; vt?.addMovement(e)
-                    if (!drg && hypot(e.x - dx0, e.y - dy0) > 20f) { drg = true; vib(this, H.CLOCK_TICK) }
-                    if (drg) {
-                        m.x = (e.x - gx0).coerceIn(0f, (sw - m.w).coerceAtLeast(0f)) - m.bx
-                        m.y = (e.y - gy0).coerceIn(topB, (botB - m.h).coerceAtLeast(topB)) - m.by
-                        m.vx = 0f; m.vy = 0f; m.vr = 0f
-                        m.nd.translationX = m.bx + m.x; m.nd.translationY = m.by + m.y
-                        mVel?.let { ok { it.invoke(this, velObj) } }; invalidate()
+            )
+
+            XposedHelpers.findAndHookMethod(
+                Activity::class.java,
+                "onWindowFocusChanged",
+                Boolean::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val activity = param.thisObject as? Activity ?: return
+                        val hasFocus = param.args[0] as? Boolean ?: return
+                        if (hasFocus) {
+                            attachIfLauncher(activity)
+                        } else if (controller?.isSameActivity(activity) == true && controller?.isActive == true) {
+                            controller?.stop(animated = false)
+                        }
+                    }
+                }
+            )
+
+            XposedHelpers.findAndHookMethod(
+                Activity::class.java,
+                "onPause",
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val activity = param.thisObject as? Activity ?: return
+                        if (controller?.isSameActivity(activity) == true) {
+                            controller?.onPause()
+                        }
+                    }
+                }
+            )
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG hook error: ${t.message}")
+        }
+    }
+
+    private fun attachIfLauncher(activity: Activity) {
+        val name = activity.javaClass.name.lowercase()
+        val hasHomeCategory = activity.intent?.hasCategory(Intent.CATEGORY_HOME) == true
+        val isHome = hasHomeCategory ||
+            name.contains("launcher") ||
+            name.contains("home") ||
+            name.contains("workspace") ||
+            name.contains("desktop") ||
+            isHomePackage(activity)
+
+        if (!isHome) return
+
+        val current = currentActivityRef?.get()
+        if (current !== activity || controller == null) {
+            controller?.destroy()
+            currentActivityRef = WeakReference(activity)
+            controller = GravityController(activity)
+        }
+        controller?.onResume()
+    }
+
+    private fun isHomePackage(activity: Activity): Boolean {
+        return try {
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            val defaultHome = activity.packageManager.resolveActivity(intent, 0)
+            if (defaultHome?.activityInfo?.packageName == activity.packageName) return true
+            val resolved = activity.packageManager.queryIntentActivities(intent, 0)
+            resolved.any { it.activityInfo?.packageName == activity.packageName }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private class GravityBody(
+        val originalView: View,
+        val renderNode: RenderNode,
+        val startX: Float,
+        val startY: Float,
+        val width: Float,
+        val height: Float
+    ) {
+        var x = startX
+        var y = startY
+        var vx = 0f
+        var vy = 0f
+        var angle = 0f
+        var angularVelocity = 0f
+        var isDragged = false
+    }
+
+    private class GravityController(private val activity: Activity) : SensorEventListener {
+
+        private val sensorManager = activity.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        private val accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        private var sensorRegistered = false
+        private var lastShakeTime = 0L
+        private var shakeCount = 0
+        private var lastToggleTime = 0L
+
+        private var gx = 0f
+        private var gy = 9.8f
+
+        var isActive = false
+            private set
+
+        private var overlay: GravityOverlayView? = null
+        private val bodies = mutableListOf<GravityBody>()
+
+        fun isSameActivity(other: Activity): Boolean = activity === other
+
+        fun onResume() {
+            if (!sensorRegistered && accelerometer != null) {
+                sensorManager?.registerListener(this, accelerometer, SensorManager.SENSOR_DELAY_GAME)
+                sensorRegistered = true
+            }
+        }
+
+        fun onPause() {
+            if (isActive) stop(animated = false)
+            if (sensorRegistered) {
+                sensorManager?.unregisterListener(this)
+                sensorRegistered = false
+            }
+        }
+
+        fun destroy() {
+            onPause()
+            removeOverlay()
+        }
+
+        override fun onSensorChanged(event: SensorEvent) {
+            val rawX = event.values[0]
+            val rawY = event.values[1]
+            val rawZ = event.values[2]
+
+            when (getDisplayRotation()) {
+                Surface.ROTATION_0 -> {
+                    gx = -rawX
+                    gy = rawY
+                }
+                Surface.ROTATION_90 -> {
+                    gx = rawY
+                    gy = rawX
+                }
+                Surface.ROTATION_180 -> {
+                    gx = rawX
+                    gy = -rawY
+                }
+                Surface.ROTATION_270 -> {
+                    gx = -rawY
+                    gy = -rawX
+                }
+            }
+
+            val totalAccel = sqrt(rawX * rawX + rawY * rawY + rawZ * rawZ)
+            val linearAccel = abs(totalAccel - SensorManager.GRAVITY_EARTH)
+            val now = SystemClock.uptimeMillis()
+
+            if (linearAccel > SHAKE_THRESHOLD && now - lastToggleTime > SHAKE_COOLDOWN_MS) {
+                if (now - lastShakeTime > SHAKE_WINDOW_MS) {
+                    shakeCount = 1
+                } else {
+                    shakeCount++
+                }
+                lastShakeTime = now
+
+                if (shakeCount >= 2) {
+                    shakeCount = 0
+                    lastToggleTime = now
+                    activity.runOnUiThread {
+                        if (isActive) stop(animated = true) else start()
+                    }
+                }
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+        @Suppress("DEPRECATION")
+        private fun getDisplayRotation(): Int {
+            return try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    activity.display?.rotation ?: Surface.ROTATION_0
+                } else {
+                    activity.windowManager.defaultDisplay.rotation
+                }
+            } catch (_: Throwable) {
+                Surface.ROTATION_0
+            }
+        }
+
+        private fun start() {
+            if (isActive) return
+            val decor = activity.window?.decorView as? ViewGroup ?: return
+            val screenW = decor.width
+            val screenH = decor.height
+            if (screenW <= 0 || screenH <= 0) return
+
+            val targets = collectTargetViews(decor, screenW, screenH)
+            if (targets.isEmpty()) return
+
+            bodies.clear()
+            val decorLoc = IntArray(2)
+            decor.getLocationOnScreen(decorLoc)
+
+            for (view in targets) {
+                val w = view.width
+                val h = view.height
+                if (w <= 0 || h <= 0) continue
+
+                val loc = IntArray(2)
+                view.getLocationOnScreen(loc)
+                val x = (loc[0] - decorLoc[0]).toFloat()
+                val y = (loc[1] - decorLoc[1]).toFloat()
+
+                val node = captureRenderNode(view, w, h) ?: continue
+                bodies.add(GravityBody(view, node, x, y, w.toFloat(), h.toFloat()))
+            }
+
+            if (bodies.isEmpty()) return
+
+            for (b in bodies) {
+                b.originalView.visibility = View.INVISIBLE
+            }
+
+            val ov = GravityOverlayView(activity, bodies, ::getGravityX, ::getGravityY) { clickedView ->
+                stop(animated = false)
+                clickedView.post {
+                    try {
+                        if (!clickedView.performClick()) {
+                            clickedView.callOnClick()
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            ov.isForceDarkAllowed = false
+            ov.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+
+            decor.addView(ov)
+            overlay = ov
+            isActive = true
+            ov.startLoop()
+        }
+
+        fun stop(animated: Boolean) {
+            if (!isActive) return
+            val ov = overlay
+            if (animated && ov != null) {
+                ov.animateReturn {
+                    finishStop()
+                }
+            } else {
+                finishStop()
+            }
+        }
+
+        private fun finishStop() {
+            isActive = false
+            for (b in bodies) {
+                b.originalView.visibility = View.VISIBLE
+            }
+            bodies.clear()
+            removeOverlay()
+        }
+
+        private fun removeOverlay() {
+            val ov = overlay ?: return
+            ov.stopLoop()
+            (ov.parent as? ViewGroup)?.removeView(ov)
+            overlay = null
+        }
+
+        private fun getGravityX(): Float = gx
+        private fun getGravityY(): Float = gy
+
+        private fun captureRenderNode(view: View, w: Int, h: Int): RenderNode? {
+            // Рендерим в чистый ARGB_8888 Bitmap — исключает перекраску от Force Dark / темы
+            val bitmap: Bitmap? = try {
+                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                bmp.eraseColor(Color.TRANSPARENT)
+                val swCanvas = Canvas(bmp)
+                val save = swCanvas.save()
+                try {
+                    view.draw(swCanvas)
+                } finally {
+                    swCanvas.restoreToCount(save)
+                }
+                bmp
+            } catch (_: Throwable) {
+                null
+            }
+
+            if (bitmap != null) {
+                return try {
+                    val node = RenderNode("gravity_bmp_${view.id}")
+                    node.setPosition(0, 0, w, h)
+                    node.isForceDarkAllowed = false
+                    val canvas = node.beginRecording(w, h)
+                    try {
+                        canvas.drawBitmap(bitmap, 0f, 0f, bitmapPaint)
+                    } finally {
+                        node.endRecording()
+                    }
+                    node
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+
+            // Запасной вариант для виджетов с HARDWARE-битмапами
+            return try {
+                val node = RenderNode("gravity_hw_${view.id}")
+                node.setPosition(0, 0, w, h)
+                node.isForceDarkAllowed = false
+                val canvas = node.beginRecording(w, h)
+                val save = canvas.save()
+                try {
+                    view.draw(canvas)
+                } finally {
+                    canvas.restoreToCount(save)
+                    node.endRecording()
+                }
+                node
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        private fun collectTargetViews(root: ViewGroup, screenW: Int, screenH: Int): List<View> {
+            val result = mutableListOf<View>()
+            val visited = HashSet<View>()
+            val density = activity.resources.displayMetrics.density
+            val minSizePx = (30f * density).toInt().coerceAtLeast(36)
+
+            fun isKnownItem(v: View): Boolean {
+                if (v is AppWidgetHostView) return true
+                val cls = v.javaClass.name.lowercase()
+                if (cls.contains("bubbletextview") ||
+                    cls.contains("foldericon") ||
+                    cls.contains("folderview") ||
+                    cls.contains("appicon") ||
+                    cls.contains("iconview") ||
+                    cls.contains("shortcutview") ||
+                    cls.contains("shortcuticon") ||
+                    cls.contains("itemicon") ||
+                    cls.contains("launcherappwidget") ||
+                    cls.contains("widgethostview") ||
+                    cls.contains("workspaceicon") ||
+                    cls.contains("workspaceitem") ||
+                    cls.contains("desktopitem") ||
+                    cls.contains("itemview")
+                ) return true
+
+                // Универсально для AOSP / Pixel / OxygenOS / Nova / Lawnchair: TextView с иконкой
+                if (v is TextView) {
+                    val drawables = v.compoundDrawablesRelative
+                    val legacy = v.compoundDrawables
+                    if (drawables.any { it != null } || legacy.any { it != null }) {
+                        return true
+                    }
+                }
+                return false
+            }
+
+            fun isVisibleOnScreen(v: View): Boolean {
+                if (v.visibility != View.VISIBLE || v.alpha < 0.05f) return false
+                if (v.width < minSizePx || v.height < minSizePx) return false
+                if (v.width > screenW * 0.96f && v.height > screenH * 0.78f) return false
+                val loc = IntArray(2)
+                v.getLocationOnScreen(loc)
+                val right = loc[0] + v.width
+                val bottom = loc[1] + v.height
+                return right > 0 && bottom > 0 && loc[0] < screenW && loc[1] < screenH
+            }
+
+            fun walk(v: View) {
+                if (v === overlay || !visited.add(v)) return
+                if (v.visibility != View.VISIBLE || v.alpha < 0.05f) return
+
+                val cls = v.javaClass.name.lowercase()
+                if (cls.contains("statusbar") ||
+                    cls.contains("navigationbar") ||
+                    cls.contains("scrim") ||
+                    cls.contains("pageindicator") ||
+                    cls.contains("searchbox")
+                ) return
+
+                if (isKnownItem(v) && isVisibleOnScreen(v)) {
+                    result.add(v)
+                    return
+                }
+
+                if (v is ViewGroup) {
+                    val count = v.childCount
+                    if (count == 0) return
+
+                    // Компактный кликабельный контейнер (иконка + подпись в кастомных лаунчерах)
+                    if ((v.isClickable || v.hasOnClickListeners()) &&
+                        v.width <= screenW * 0.36f &&
+                        v.height <= screenH * 0.25f &&
+                        isVisibleOnScreen(v)
+                    ) {
+                        result.add(v)
+                        return
+                    }
+
+                    for (i in 0 until count) {
+                        walk(v.getChildAt(i))
+                    }
+                } else if ((v.isClickable || v.hasOnClickListeners()) && isVisibleOnScreen(v)) {
+                    result.add(v)
+                }
+            }
+
+            walk(root)
+            return result
+        }
+    }
+
+    private class GravityOverlayView(
+        context: Context,
+        private val bodies: List<GravityBody>,
+        private val gxProvider: () -> Float,
+        private val gyProvider: () -> Float,
+        private val onItemClick: (View) -> Unit
+    ) : View(context), Choreographer.FrameCallback {
+
+        private val choreographer = Choreographer.getInstance()
+        private var running = false
+        private var returning = false
+        private var returnCallback: (() -> Unit)? = null
+        private var lastFrameNanos = 0L
+
+        private var activeBody: GravityBody? = null
+        private var downX = 0f
+        private var downY = 0f
+        private var dragOffsetX = 0f
+        private var dragOffsetY = 0f
+        private var downTime = 0L
+        private var velocityTracker: VelocityTracker? = null
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+
+        init {
+            isForceDarkAllowed = false
+            isClickable = true
+            isFocusable = true
+        }
+
+        fun startLoop() {
+            if (running) return
+            running = true
+            returning = false
+            lastFrameNanos = 0L
+            choreographer.postFrameCallback(this)
+        }
+
+        fun stopLoop() {
+            running = false
+            choreographer.removeFrameCallback(this)
+            velocityTracker?.recycle()
+            velocityTracker = null
+        }
+
+        fun animateReturn(onDone: () -> Unit) {
+            returning = true
+            returnCallback = onDone
+        }
+
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!running) return
+
+            val dt = if (lastFrameNanos == 0L) {
+                0.016f
+            } else {
+                min((frameTimeNanos - lastFrameNanos) / 1_000_000_000f, 0.033f)
+            }
+            lastFrameNanos = frameTimeNanos
+
+            if (returning) {
+                stepReturn()
+            } else {
+                stepPhysics(dt)
+            }
+
+            invalidate()
+            if (running) {
+                choreographer.postFrameCallback(this)
+            }
+        }
+
+        private fun stepReturn() {
+            var allDone = true
+            for (b in bodies) {
+                b.x += (b.startX - b.x) * 0.25f
+                b.y += (b.startY - b.y) * 0.25f
+                b.angle *= 0.75f
+                if (abs(b.startX - b.x) > 1.5f || abs(b.startY - b.y) > 1.5f || abs(b.angle) > 1f) {
+                    allDone = false
+                }
+            }
+            if (allDone) {
+                running = false
+                val cb = returnCallback
+                returnCallback = null
+                cb?.invoke()
+            }
+        }
+
+        private fun stepPhysics(dt: Float) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+
+            val ax = gxProvider() * GRAVITY_SCALE
+            val ay = gyProvider() * GRAVITY_SCALE
+
+            for (b in bodies) {
+                if (b.isDragged) continue
+
+                b.vx = (b.vx + ax * dt) * FRICTION
+                b.vy = (b.vy + ay * dt) * FRICTION
+
+                b.x += b.vx * dt
+                b.y += b.vy * dt
+                b.angle += b.angularVelocity * dt
+                b.angularVelocity *= ANGULAR_FRICTION
+
+                if (b.x < 0f) {
+                    b.x = 0f
+                    b.vx = abs(b.vx) * BOUNCE
+                    b.angularVelocity += b.vy * 0.05f
+                } else if (b.x + b.width > w) {
+                    b.x = w - b.width
+                    b.vx = -abs(b.vx) * BOUNCE
+                    b.angularVelocity -= b.vy * 0.05f
+                }
+
+                if (b.y < 0f) {
+                    b.y = 0f
+                    b.vy = abs(b.vy) * BOUNCE
+                    b.angularVelocity -= b.vx * 0.05f
+                } else if (b.y + b.height > h) {
+                    b.y = h - b.height
+                    b.vy = -abs(b.vy) * BOUNCE
+                    b.angularVelocity += b.vx * 0.05f
+                }
+            }
+
+            val n = bodies.size
+            for (i in 0 until n) {
+                val a = bodies[i]
+                for (j in i + 1 until n) {
+                    val b = bodies[j]
+                    val axc = a.x + a.width * 0.5f
+                    val ayc = a.y + a.height * 0.5f
+                    val bxc = b.x + b.width * 0.5f
+                    val byc = b.y + b.height * 0.5f
+
+                    val dx = bxc - axc
+                    val dy = byc - ayc
+                    val minDist = (min(a.width, a.height) + min(b.width, b.height)) * 0.42f
+                    val dist = hypot(dx, dy)
+
+                    if (dist > 0.001f && dist < minDist) {
+                        val overlap = (minDist - dist) * 0.5f
+                        val nx = dx / dist
+                        val ny = dy / dist
+
+                        if (!a.isDragged) {
+                            a.x -= nx * overlap
+                            a.y -= ny * overlap
+                        }
+                        if (!b.isDragged) {
+                            b.x += nx * overlap
+                            b.y += ny * overlap
+                        }
+
+                        val rvx = b.vx - a.vx
+                        val rvy = b.vy - a.vy
+                        val velAlongNormal = rvx * nx + rvy * ny
+                        if (velAlongNormal < 0f) {
+                            val impulse = -(1f + BOUNCE) * velAlongNormal * 0.5f
+                            if (!a.isDragged) {
+                                a.vx -= impulse * nx
+                                a.vy -= impulse * ny
+                                a.angularVelocity += (nx * rvy - ny * rvx) * 0.02f
+                            }
+                            if (!b.isDragged) {
+                                b.vx += impulse * nx
+                                b.vy += impulse * ny
+                                b.angularVelocity -= (nx * rvy - ny * rvx) * 0.02f
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            for (b in bodies) {
+                val save = canvas.save()
+                canvas.translate(b.x + b.width * 0.5f, b.y + b.height * 0.5f)
+                canvas.rotate(b.angle)
+                canvas.translate(-b.width * 0.5f, -b.height * 0.5f)
+                canvas.drawRenderNode(b.renderNode)
+                canvas.restoreToCount(save)
+            }
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (returning) return true
+
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    downTime = SystemClock.uptimeMillis()
+                    activeBody = findBodyAt(downX, downY)
+                    activeBody?.let { b ->
+                        b.isDragged = true
+                        b.vx = 0f
+                        b.vy = 0f
+                        b.angularVelocity = 0f
+                        dragOffsetX = downX - b.x
+                        dragOffsetY = downY - b.y
+                    }
+                    velocityTracker?.recycle()
+                    velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
+                    return true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    velocityTracker?.addMovement(event)
+                    activeBody?.let { b ->
+                        b.x = max(0f, min(width - b.width, event.x - dragOffsetX))
+                        b.y = max(0f, min(height - b.height, event.y - dragOffsetY))
                     }
                     return true
                 }
-                M.ACTION_UP, M.ACTION_CANCEL -> {
-                    val m = drag ?: return false; drag = null; vt?.addMovement(e); vt?.computeCurrentVelocity(1000, 6500f)
-                    val tvx = vt?.xVelocity ?: 0f; val tvy = vt?.yVelocity ?: 0f; vt?.recycle(); vt = null
-                    if (e.actionMasked == M.ACTION_UP && !drg && now() - dT < 350) {
-                        ok {
-                            m.v.alpha = m.a0; m.v.visibility = m.v0; m.v.performClick()
-                            if (m.isFld) clean() else if (on) hide(m)
-                        }
-                    } else {
-                        m.vx = (tvx * 0.55f).coerceIn(-3500f, 3500f); m.vy = (tvy * 0.55f).coerceIn(-3500f, 3500f)
-                        m.vr = (tvx * if (m.rf < 0.03f) 0.03f else 0.08f).coerceIn(-450f, 450f)
-                    }
-                    drg = false; return true
-                }
-            }
-            return false
-        }
-    }
 
-    fun clrD() { drag = null; drg = false; ok { vt?.recycle() }; vt = null }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    velocityTracker?.addMovement(event)
+                    velocityTracker?.computeCurrentVelocity(1000)
 
-    val sL = object : SensorEventListener {
-        override fun onSensorChanged(e: SensorEvent) {
-            if (pau || locked || !screenOn) { hits = 0; return }
-            val x = e.values[0]; val y = e.values[1]; val z = e.values[2]
-            val sx: Float; val sy: Float
-            when (rot) {
-                Surface.ROTATION_90 -> { sx = y; sy = x }
-                Surface.ROTATION_180 -> { sx = x; sy = -y }
-                Surface.ROTATION_270 -> { sx = -y; sy = -x }
-                else -> { sx = -x; sy = y }
-            }
-            ax += (sx - ax) * 0.30f; ay += (sy - ay) * 0.30f
-            if (x * x + y * y + z * z > 340f) {
-                val t = now(); if (t - lHit > 300L) hits = 0; lHit = t; hits++
-                if (hits >= 2 && t - lShk > 1000L && t - focT > 650L) {
-                    hits = 0; lShk = t; act?.let { tog(it) }
-                }
-            }
-        }
-        override fun onAccuracyChanged(s: Sensor?, a: Int) {}
-    }
+                    val b = activeBody
+                    activeBody = null
 
-    fun sHz(a: Activity?, r: Float) = ok {
-        val vri = XH.callMethod(a?.window?.decorView ?: return@ok, "getViewRootImpl") ?: return@ok
-        val c = if (r > 0f) 1 else 0
-        var done = false
-        ok {
-            val sc = XH.callMethod(vri, "getSurfaceControl") as? SurfaceControl
-            if (sc != null && sc.isValid) {
-                val tx = SurfaceControl.Transaction()
-                try {
-                    val f4 = mSc4
-                    if (f4 != null) { f4.invoke(tx, sc, r, c, c); done = true }
-                    else mSc3?.let { it.invoke(tx, sc, r, c); done = true }
-                    if (done) tx.apply()
-                } finally { tx.close() }
-            }
-        }
-        if (!done) ok {
-            val s = XH.getObjectField(vri, "mSurface") as? Surface
-            if (s != null && s.isValid) {
-                val f3 = mS3
-                if (f3 != null) f3.invoke(s, r, c, c) else mS2?.invoke(s, r, c)
-            }
-        }
-    }
-
-    fun hz(a: Activity?, up: Boolean) = ok {
-        if (!up) {
-            if (!bst) return@ok; bst = false; curHz = 0f; curMode = 0
-            a?.window?.let { w ->
-                val lp = w.attributes; lp.preferredDisplayModeId = oMode; lp.preferredRefreshRate = oHz; w.attributes = lp
-                ok { mArr?.invoke(w, true) }; w.decorView?.let { ok { mReq?.invoke(it, Float.NaN) } }
-            }
-            ov?.let { ok { mReq?.invoke(it, Float.NaN) } }; sHz(a, 0f); return@ok
-        }
-        val w = a?.window ?: return@ok; val lp = w.attributes
-        if (!bst) { oHz = lp.preferredRefreshRate; oMode = lp.preferredDisplayModeId }
-        val d = if (sdk >= 30) a.display else a.windowManager.defaultDisplay
-        val cur = d?.mode; var bh = cur?.refreshRate ?: 0f; var bi = cur?.modeId ?: 0
-        d?.supportedModes?.forEach { m ->
-            if ((cur == null || (m.physicalWidth == cur.physicalWidth && m.physicalHeight == cur.physicalHeight)) && m.refreshRate > bh) {
-                bh = m.refreshRate; bi = m.modeId
-            }
-        }
-        val r = if (bh > 0f) bh else 120f
-        if (bi != 0) lp.preferredDisplayModeId = bi
-        lp.preferredRefreshRate = r; w.attributes = lp; ok { mArr?.invoke(w, false) }
-        w.decorView?.let { ok { mReq?.invoke(it, r) } }
-        ov?.let { ok { mReq?.invoke(it, r) }; mVel?.let { mv -> ok { mv.invoke(it, velObj) } } }
-        sHz(a, r); curHz = r; curMode = bi; lHz = System.nanoTime(); bst = true
-    }
-
-    fun hap(s: Float) { val t = now(); if (s > 450f && t - lHap > 140) { lHap = t; vib(act?.window?.decorView, H.CLOCK_TICK) } }
-
-    fun rec(v: View, sx: Float, sy: Float, bx: Float, by: Float): RenderNode? {
-        val vw = (v.width * abs(sx)).roundToInt(); val vh = (v.height * abs(sy)).roundToInt()
-        if (sdk < 29 || vw <= 0 || vh <= 0) return null
-        val n = RenderNode("g"); n.setPosition(0, 0, vw, vh); n.alpha = v.alpha
-        n.pivotX = vw * 0.5f; n.pivotY = vh * 0.5f; n.translationX = bx; n.translationY = by; n.rotationZ = 0f
-        val rc = n.beginRecording(vw, vh); var done = false
-        try {
-            if (sx != 1f || sy != 1f) {
-                if (sx < 0f) rc.translate(vw.toFloat(), 0f)
-                if (sy < 0f) rc.translate(0f, vh.toFloat())
-                rc.scale(sx, sy)
-            }
-            if (v.clipToOutline) ok {
-                val o = Outline(); v.outlineProvider?.getOutline(v, o); val r = Rect()
-                if (o.getRect(r) && !r.isEmpty) {
-                    if (o.radius > 0f) rc.clipPath(Path().apply { addRoundRect(RectF(r), o.radius, o.radius, Path.Direction.CW) }) else rc.clipRect(r)
-                }
-            }
-            if (v.scrollX != 0 || v.scrollY != 0) rc.translate(-v.scrollX.toFloat(), -v.scrollY.toFloat())
-            v.draw(rc); done = true
-        } catch (_: Throwable) {} finally { n.endRecording() }
-        if (!done) { n.discardDisplayList(); return null }
-        ok { n.setUseCompositingLayer(true, null) }; return n
-    }
-
-    fun clean() {
-        on = false; clrD(); stopL(); hz(act, false); fRoot = null
-        val ra = retA; retA = null
-        ra?.let { if (it.isStarted || it.isRunning) ok { it.cancel() } }
-        for (i in 0 until items.size) {
-            val m = items[i]; ok { m.v.alpha = m.a0; m.v.visibility = m.v0 }
-            ok { if (sdk >= 29) { m.nd.setUseCompositingLayer(false, null); m.nd.discardDisplayList() } }
-        }
-        items.clear(); ov?.let { ok { (it.parent as? ViewGroup)?.removeView(it) } }; ov = null
-    }
-
-    val fCb = object : Choreographer.FrameCallback {
-        override fun doFrame(ns: Long) {
-            val o = ov; if (!on || !desk() || o == null) { run = false; return }
-            if (fDead()) { clean(); return }
-            try {
-                val rdt = if (lFr == 0L) 0.0083f else ((ns - lFr) * 1e-9f).coerceIn(0.001f, 0.033f)
-                lFr = ns; val dt = rdt * 2f; val fs = rdt * 60f
-                if (curHz > 0f && ns - lHz > 1_000_000_000L) {
-                    lHz = ns
-                    val a = act; val lp = a?.window?.attributes
-                    if (a != null && lp != null) {
-                        if (lp.preferredRefreshRate != curHz || (curMode != 0 && lp.preferredDisplayModeId != curMode)) hz(a, true)
-                        else sHz(a, curHz)
-                    }
-                }
-                val gx = ax * 305f * dt; val gy = ay * 305f * dt; val n = items.size
-                for (i in 0 until n) {
-                    val m = items[i]; if (m.v.alpha != 0f || m.v.visibility != INV) hide(m)
-                    if (m === drag) continue
-                    val dmp = dec(m.ka, fs)
-                    m.vx = (m.vx + gx * m.gm) * dmp; m.vy = (m.vy + gy * m.gm) * dmp
-                    m.x += m.vx * dt; m.y += m.vy * dt; m.r += m.vr * dt; m.vr *= dec(m.kr, fs)
-                    val wx = m.bx + m.x; val wy = m.by + m.y; val mx = (sw - m.w).coerceAtLeast(0f)
-                    if (mx <= 0f) { m.x = 0f; m.vx = 0f }
-                    else if (wx < 0f) {
-                        m.x = -m.bx; val sp = abs(m.vx); hap(sp)
-                        if (sp > 40f) { m.vx = sp * m.bnc; m.vr += m.vy * m.rf } else m.vx = 0f
-                    } else if (wx > mx) {
-                        m.x = mx - m.bx; val sp = abs(m.vx); hap(sp)
-                        if (sp > 40f) { m.vx = -sp * m.bnc; m.vr -= m.vy * m.rf } else m.vx = 0f
-                    }
-                    val my = (botB - m.h).coerceAtLeast(topB)
-                    if (my <= topB) { m.y = topB - m.by; m.vy = 0f }
-                    else if (wy < topB) {
-                        m.y = topB - m.by; val sp = abs(m.vy); hap(sp)
-                        if (sp > 40f) { m.vy = sp * m.bnc; m.vr -= m.vx * m.rf * 0.5f } else m.vy = 0f
-                    } else if (wy > my) {
-                        m.y = my - m.by; val sp = abs(m.vy); hap(sp)
-                        m.vy = if (sp > 40f) -sp * m.bnc else 0f
-                        m.vx *= dec(m.kf, fs)
-                        m.vr += (m.vx * m.rf * 1.2f - m.vr) * (0.25f * fs).coerceAtMost(1f)
-                    }
-                    m.nd.translationX = m.bx + m.x; m.nd.translationY = m.by + m.y; m.nd.rotationZ = m.r
-                }
-                mVel?.let { ok { it.invoke(o, velObj) } }; o.invalidate(); ch.postFrameCallback(this)
-            } catch (_: Throwable) { run = false }
-        }
-    }
-
-    fun startL() { if (!run) { run = true; lFr = 0L; ch.removeFrameCallback(fCb); ch.postFrameCallback(fCb) } }
-    fun stopL() { run = false; lFr = 0L; ok { ch.removeFrameCallback(fCb) } }
-
-    fun sync(a: Activity) {
-        if (desk()) {
-            updRot(a)
-            if (!reg) {
-                reg = regSensor()
-                if (!reg) log("sensor register failed")
-            }
-            val d = a.window?.decorView as? ViewGroup
-            if (on && ov != null && d != null) {
-                if (fDead()) { clean(); return }
-                if (ov?.parent !== d) { (ov?.parent as? ViewGroup)?.removeView(ov); d.addView(ov, ViewGroup.LayoutParams(-1, -1)) }
-                for (i in 0 until items.size) hide(items[i])
-                ov?.bringToFront(); ov?.invalidate(); hz(a, true); startL()
-            }
-        } else { clrD(); stopL(); hz(a, false); hits = 0; ok { sm?.unregisterListener(sL) }; reg = false }
-    }
-
-    fun onActResume(a: Activity) {
-        if (!isL(a)) return
-        val wp = pau; val prev = act
-        act = a; pau = false
-        if (wp || prev !== a || a.hasWindowFocus()) focT = now()
-        if (prev !== a) log("attached to ${a.javaClass.name}")
-        val d = a.window?.decorView as? ViewGroup; val dm = a.resources.displayMetrics
-        sw = if (d != null && d.width > 0) d.width.toFloat() else dm.widthPixels.toFloat()
-        sh = if (d != null && d.height > 0) d.height.toFloat() else dm.heightPixels.toFloat()
-        val c = a.applicationContext
-        if (sm == null) sm = c.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        if (km == null) km = c.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-        if (pm == null) pm = c.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        updSys(); updRot(a)
-        if (!brReg) ok {
-            val f = IntentFilter().apply {
-                addAction(Intent.ACTION_SCREEN_OFF)
-                addAction(Intent.ACTION_SCREEN_ON)
-                addAction(Intent.ACTION_USER_PRESENT)
-            }
-            if (sdk >= 33) c.registerReceiver(br, f, Context.RECEIVER_EXPORTED) else c.registerReceiver(br, f)
-            brReg = true
-        }
-        if (d != null && d !== hDec) {
-            hDec = d
-            d.viewTreeObserver.addOnWindowFocusChangeListener { f ->
-                ok { if (f) focT = now(); updSys(); act?.let { sync(it) } }
-            }
-        }
-        sync(a)
-        d?.postDelayed({ ok { if (act === a && !pau) { updSys(); sync(a) } } }, 300L)
-    }
-
-    fun onActPause(a: Activity) {
-        if (a === act) {
-            pau = true
-            if (!on && ov != null) clean() else sync(a)
-        }
-    }
-
-    fun onActDestroy(a: Activity) {
-        if (a === act) {
-            clean(); ok { sm?.unregisterListener(sL) }; reg = false
-            if (brReg) { ok { a.applicationContext.unregisterReceiver(br) }; brReg = false }
-            ok { sTh?.quitSafely() }; sTh = null; sH = null
-            act = null; hDec = null
-        }
-    }
-
-    override fun handleLoadPackage(lp: XC_LoadPackage.LoadPackageParam) {
-        if (lp.packageName in SKIP_PKGS) return
-        log("loaded in ${lp.packageName} (sdk=$sdk)")
-        fun hkI(m: String, f: (Activity) -> Unit) = ok {
-            XH.findAndHookMethod(Instrumentation::class.java, m, Activity::class.java, object : XC_MethodHook() {
-                override fun afterHookedMethod(p: MethodHookParam) = ok { (p.args[0] as? Activity)?.let(f) }
-            })
-        }
-        hkI("callActivityOnResume", ::onActResume)
-        hkI("callActivityOnPause", ::onActPause)
-        hkI("callActivityOnStop", ::onActPause)
-        hkI("callActivityOnDestroy", ::onActDestroy)
-        ok {
-            XH.findAndHookMethod(Instrumentation::class.java, "callActivityOnNewIntent", Activity::class.java, Intent::class.java, object : XC_MethodHook() {
-                override fun afterHookedMethod(p: MethodHookParam) = ok {
-                    val a = p.args[0] as? Activity
-                    if (a === act && on) a?.runOnUiThread { ok { if (on) reset(true) } }
-                }
-            })
-        }
-        ok {
-            XH.findAndHookMethod(Activity::class.java, "onWindowFocusChanged", bc, object : XC_MethodHook() {
-                override fun afterHookedMethod(p: MethodHookParam) = ok {
-                    val a = p.thisObject as Activity
-                    val f = p.args[0] as Boolean
-                    if (isL(a)) {
-                        if (act !== a && f) onActResume(a)
-                        else {
-                            act = a
-                            if (f) focT = now()
-                            updSys(); sync(a)
+                    if (b != null) {
+                        b.isDragged = false
+                        val dist = hypot(event.x - downX, event.y - downY)
+                        val elapsed = SystemClock.uptimeMillis() - downTime
+                        if (event.actionMasked == MotionEvent.ACTION_UP && dist < touchSlop && elapsed < 260L) {
+                            onItemClick(b.originalView)
+                        } else {
+                            b.vx = velocityTracker?.xVelocity ?: 0f
+                            b.vy = velocityTracker?.yVelocity ?: 0f
+                            b.angularVelocity = (b.vx * 0.08f).coerceIn(-240f, 240f)
                         }
                     }
-                }
-            })
-        }
-    }
 
-    fun tog(a: Activity) = a.runOnUiThread {
-        ok {
-            updSys()
-            if (act !== a || !desk() || now() - focT < 650L) return@ok
-            if (on) { vib(a.window?.decorView, H.LONG_PRESS); reset(true) }
-            else if (go(a)) { vib(a.window?.decorView, H.LONG_PRESS) }
-            else log("go() found 0 items")
-        }
-    }
-
-    fun findF(v: View): ViewGroup? {
-        if (v === ov || v.visibility != VIS || v.alpha < 0.1f) return null
-        val c = v.javaClass.name
-        if (c.has("Workspace|Hotseat|AllApps|AppsView|Recents|FolderIcon|ShortcutAndWidget|Taskbar|Drawer|MinusOne|Finder")) return null
-        if (v is ViewGroup) {
-            val tn = v.tag?.javaClass?.name ?: ""
-            if ((c.has("Folder") || tn.has("Folder")) &&
-                !c.has("Icon|Preview|Shortcut|Badge|Decor|DragLayer|Root|LargeFolder|BigFolder|SuperFolder") &&
-                v.width > sw * 0.45f && v.height > sh * 0.18f) {
-                val l = IntArray(2); v.getLocationOnScreen(l)
-                if (l[0] + v.width * 0.5f in 0f..sw && l[1] + v.height * 0.5f in 0f..sh) return v
-            }
-            for (i in 0 until v.childCount) findF(v.getChildAt(i))?.let { return it }
-        }
-        return null
-    }
-
-    fun go(a: Activity): Boolean {
-        if (sdk < 29 || !desk()) return false
-        val root = a.window?.decorView as? ViewGroup ?: return false
-        clean()
-        updRot(a)
-        if (root.width > 0 && root.height > 0) { sw = root.width.toFloat(); sh = root.height.toFloat() }
-        val rl = IntArray(2); root.getLocationOnScreen(rl)
-        val of = findF(root)
-        if (of != null) { col(of, rl, true, false); if (items.isNotEmpty()) fRoot = of }
-        if (items.isEmpty()) col(root, rl, false, false)
-        if (items.isEmpty()) col(root, rl, false, true)
-        if (items.isEmpty()) return false
-        var minT = 110f; var maxB = sh - 60f
-        for (m in items) { if (m.by < minT) minT = m.by; if (m.by + m.h > maxB) maxB = m.by + m.h }
-        topB = minT.coerceAtLeast(0f); botB = maxB.coerceAtMost(sh)
-        val o = Ov(a); root.addView(o, ViewGroup.LayoutParams(-1, -1)); o.bringToFront(); ov = o
-        for (m in items) hide(m)
-        hz(a, true); on = true; startL()
-        log("go() active: ${items.size} items (folder=${fRoot != null}, hz=$curHz, rot=$rot)")
-        return true
-    }
-
-    fun reset(anim: Boolean) {
-        on = false; clrD(); stopL()
-        if (anim && items.isNotEmpty() && ov != null) {
-            for (m in items) {
-                m.rx = m.x; m.ry = m.y
-                var rr = m.r % 360f
-                if (rr > 180f) rr -= 360f else if (rr < -180f) rr += 360f
-                m.rr = rr
-            }
-            val old = retA; retA = null
-            old?.let { if (it.isStarted || it.isRunning) ok { it.cancel() } }
-            val va = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 450L; interpolator = OvershootInterpolator(1.2f)
-                addUpdateListener { a ->
-                    val inv = 1f - (a.animatedValue as Float)
-                    for (i in 0 until items.size) {
-                        val m = items[i]; m.x = m.rx * inv; m.y = m.ry * inv; m.r = m.rr * inv
-                        m.nd.translationX = m.bx + m.x; m.nd.translationY = m.by + m.y; m.nd.rotationZ = m.r
-                    }
-                    ov?.let { mVel?.let { mv -> ok { mv.invoke(it, velObj) } }; it.invalidate() }
-                }
-                addListener(object : AnimatorListenerAdapter() { override fun onAnimationEnd(animation: Animator) { if (retA == animation) clean() } })
-            }
-            retA = va; va.start()
-        } else clean()
-    }
-
-    fun hasVisual(v: View, depth: Int = 0): Boolean {
-        if (depth > 3 || v.visibility != VIS || v.alpha < 0.05f) return false
-        if (v is ImageView && v.drawable != null) return true
-        if (v is TextView && (!v.text.isNullOrEmpty() || v.compoundDrawables.any { it != null })) return true
-        if (v.background != null && v.width > 0 && v.height > 0 && depth > 0) return true
-        if (v is ViewGroup) {
-            for (i in 0 until v.childCount) if (hasVisual(v.getChildAt(i), depth + 1)) return true
-        }
-        return false
-    }
-
-    fun col(v: View, rl: IntArray, inF: Boolean, relaxed: Boolean) {
-        if (v === ov || v.visibility != VIS || v.alpha < 0.1f) return
-        val c = v.javaClass.name
-        if (c.has("AllApps|AppsView|Recents|Drawer|PageIndicator|Scrim|ResizeFrame|DragOutline|DropTarget|StatusBar|NavigationBar|PopupContainer|Taskbar|Overview|MinusOne|Finder|Feed|Assistant")) return
-        val w = v.width.toFloat(); val h = v.height.toFloat()
-        val skip = v is EditText ||
-            c.end("Workspace|Hotseat|DragLayer|CellLayout|PagedView|LauncherRootView|RecyclerView|GridView|ViewPager|ViewPager2|ScrollView|HorizontalScrollView|GridLayout") ||
-            c.has("ShortcutAndWidget|FolderName|FolderTitle|FolderPaged|FolderGrid|FolderContent|FolderFooter|DockLayout|HotseatLayout|IconGrid")
-        if (w > 40f && h > 40f && !skip) {
-            val sx = v.scaleX; val sy = v.scaleY; val vw = w * abs(sx); val vh = h * abs(sy)
-            val l = IntArray(2); v.getLocationOnScreen(l)
-            val cx = l[0] + vw * 0.5f; val cy = l[1] + vh * 0.5f
-            val onS = cx in 0f..sw && cy in 36f..sh && l[0] >= -90 && l[0] + vw <= sw + 90
-            val fitL = vw <= sw * 1.05f && vh <= sh * 0.85f && vw * vh < sw * sh * 0.80f
-            val fitI = vw < sw * 0.48f && vh < sh * 0.28f
-            if (onS && (if (inF) fitI else fitL)) {
-                val pn = v.parent?.javaClass?.name ?: ""; val lp = v.layoutParams?.javaClass?.name ?: ""; val tn = v.tag?.javaClass?.name ?: ""
-                val isW = !inF && (v is AppWidgetHostView || c.has("Widget|CardHost|Seedling|CardView|Smartspace|Qsb|SearchBox|ClockView|Weather"))
-                val isG = (pn.has("ShortcutAndWidget|CellLayout|Hotseat|Dock|FolderGrid|IconGrid") ||
-                    lp.has("CellLayout|Hotseat|Workspace") ||
-                    (inF && pn.has("RecyclerView|GridView|GridLayout"))) && (isW || (vw < sw * 0.96f && vh < sh * 0.72f))
-                val isF = !inF && (c.has("FolderIcon|FolderIconView|LargeFolder|BigFolder|SuperFolder") || (isG && c.has("Folder")))
-                val isT = if (inF) tn.has("ItemInfo|AppInfo|ShortcutInfo|WorkspaceItem|IconInfo|LauncherItem") && !tn.has("Folder")
-                else ((tn.has("ItemInfo|AppInfo|ShortcutInfo|WorkspaceItem|Widget|CardInfo|Seedling|IconInfo|LauncherItem") && !tn.has("Folder")) || (isG && tn.has("Folder")))
-                val isTitle = inF && !isT && !isG && v is TextView && vh < vw * 0.75f
-                val clk = v.isClickable || v.hasOnClickListeners()
-                val isI = fitI && !isTitle && clk && (v is TextView || v is ImageView || c.has("Bubble|Icon|Shortcut|Tile|AppItem") || (v is ViewGroup && v.childCount in 1..8 && hasVisual(v)))
-                val isFallback = relaxed && fitI && (clk || v is ImageView || v is TextView) && hasVisual(v)
-                if (isW || isF || isT || isG || isI || isFallback) {
-                    val bx = (l[0] - rl[0]).toFloat(); val by = (l[1] - rl[1]).toFloat()
-                    val nd = rec(v, sx, sy, bx, by) ?: return; val lg = !fitI || isW || isF
-                    val isFld = isF || (!inF && tn.has("Folder"))
-                    items.add(It(v, nd, v.alpha, v.visibility, isFld,
-                        vx = rn(-320f, 320f), vy = rn(-240f, 80f), vr = rn(-1f, 1f) * if (lg) 55f else 180f,
-                        rf = (if (lg) 0.012f else 0.048f) * rn(0.88f, 1.12f),
-                        gm = rn(0.92f, 1.08f),
-                        bnc = if (lg) rn(0.38f, 0.48f) else rn(0.50f, 0.62f),
-                        ka = -ln(rn(0.984f, 0.992f)),
-                        kf = -ln(rn(0.86f, 0.93f)),
-                        kr = -ln(rn(0.965f, 0.978f)),
-                        bx = bx, by = by, w = vw, h = vh))
-                    return
+                    velocityTracker?.recycle()
+                    velocityTracker = null
+                    return true
                 }
             }
+            return super.onTouchEvent(event)
         }
-        if (v is ViewGroup) for (i in 0 until v.childCount) col(v.getChildAt(i), rl, inF, relaxed)
+
+        private fun findBodyAt(x: Float, y: Float): GravityBody? {
+            for (i in bodies.size - 1 downTo 0) {
+                val b = bodies[i]
+                if (x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height) {
+                    return b
+                }
+            }
+            return null
+        }
     }
 }
