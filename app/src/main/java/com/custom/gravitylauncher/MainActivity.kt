@@ -1,4 +1,4 @@
-package com.clutka.gravitylauncher // <-- ОСТАВЬ СВОЙ PACKAGE ИЗ 1.2
+package com.clutka.gravitylauncher // <-- ПРОВЕРЬ И ОСТАВЬ СВОЙ PACKAGE ИЗ 1.2
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -50,13 +50,54 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // MODE_WORLD_READABLE нужен для XSharedPreferences в LSPosed
-        prefs = try {
-            getSharedPreferences("gravity_prefs", Context.MODE_WORLD_READABLE)
-        } catch (e: SecurityException) {
-            getSharedPreferences("gravity_prefs", Context.MODE_PRIVATE)
-        }
+        try {
+            prefs = try {
+                getSharedPreferences("gravity_prefs", Context.MODE_WORLD_READABLE)
+            } catch (_: Throwable) {
+                getSharedPreferences("gravity_prefs", Context.MODE_PRIVATE)
+            }
 
+            buildUI()
+        } catch (e: Throwable) {
+            // Если вдруг что-то упадёт, покажем ошибку на экране вместо вылета
+            val errorView = ScrollView(this).apply {
+                setBackgroundColor(Color.BLACK)
+                addView(TextView(this@MainActivity).apply {
+                    text = "Ошибка запуска:\n\n${e.stackTraceToString()}"
+                    setTextColor(Color.RED)
+                    textSize = 13f
+                    setPadding(30, 60, 30, 60)
+                })
+            }
+            setContentView(errorView)
+        }
+    }
+
+    private fun safeGetFloat(key: String, default: Float): Float {
+        return try {
+            prefs.getFloat(key, default)
+        } catch (_: ClassCastException) {
+            val raw = prefs.all[key]
+            val converted = when (raw) {
+                is Number -> raw.toFloat()
+                is String -> raw.toFloatOrNull() ?: default
+                else -> default
+            }
+            prefs.edit().remove(key).putFloat(key, converted).apply()
+            converted
+        }
+    }
+
+    private fun safeGetBoolean(key: String, default: Boolean): Boolean {
+        return try {
+            prefs.getBoolean(key, default)
+        } catch (_: ClassCastException) {
+            prefs.edit().remove(key).putBoolean(key, default).apply()
+            default
+        }
+    }
+
+    private fun buildUI() {
         val scrollView = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#121212"))
         }
@@ -66,7 +107,6 @@ class MainActivity : Activity() {
             setPadding(40, 60, 40, 80)
         }
 
-        // Заголовок
         root.addView(TextView(this).apply {
             text = "GravityLauncher 1.3"
             textSize = 24f
@@ -107,7 +147,7 @@ class MainActivity : Activity() {
             text = "Захват и бросок иконок пальцем"
             textSize = 16f
             setTextColor(Color.WHITE)
-            isChecked = prefs.getBoolean("enable_drag_throw", true)
+            isChecked = safeGetBoolean("enable_drag_throw", true)
             setPadding(0, 20, 0, 30)
             setOnCheckedChangeListener { _, isChecked ->
                 prefs.edit().putBoolean("enable_drag_throw", isChecked).apply()
@@ -115,25 +155,22 @@ class MainActivity : Activity() {
         }
         root.addView(switchDragThrow)
 
-        // Ползунок: Гравитация (-15.0 .. +25.0) -> progress 0..400
+        // Ползунки
         tvGravity = makeValueLabel()
         seekGravity = SeekBar(this).apply { max = 400 }
         root.addView(tvGravity)
         root.addView(seekGravity)
 
-        // Ползунок: Отскок (0.0 .. 1.0) -> progress 0..100
         tvBounce = makeValueLabel()
         seekBounce = SeekBar(this).apply { max = 100 }
         root.addView(tvBounce)
         root.addView(seekBounce)
 
-        // Ползунок: Сопротивление среды / Затухание (0.80 .. 1.00) -> progress 0..200
         tvDamping = makeValueLabel()
         seekDamping = SeekBar(this).apply { max = 200 }
         root.addView(tvDamping)
         root.addView(seekDamping)
 
-        // Ползунок: Чувствительность тряски (5.0 .. 30.0) -> progress 0..250
         tvShake = makeValueLabel()
         seekShake = SeekBar(this).apply { max = 250 }
         root.addView(tvShake)
@@ -174,11 +211,11 @@ class MainActivity : Activity() {
     }
 
     private fun loadCurrentValuesToUI() {
-        val g = prefs.getFloat("gravity", 9.8f)
-        val b = prefs.getFloat("bounce", 0.60f)
-        val d = prefs.getFloat("damping", 0.99f)
-        val s = prefs.getFloat("shake_threshold", 15.0f)
-        val dt = prefs.getBoolean("enable_drag_throw", true)
+        val g = safeGetFloat("gravity", 9.8f)
+        val b = safeGetFloat("bounce", 0.60f)
+        val d = safeGetFloat("damping", 0.99f)
+        val s = safeGetFloat("shake_threshold", 15.0f)
+        val dt = safeGetBoolean("enable_drag_throw", true)
 
         seekGravity.progress = ((g * 10f) + 150).toInt().coerceIn(0, 400)
         seekBounce.progress = (b * 100f).toInt().coerceIn(0, 100)
@@ -217,11 +254,11 @@ class MainActivity : Activity() {
                 if (name.isNotEmpty()) {
                     val preset = PhysicsPreset(
                         name = name,
-                        gravity = prefs.getFloat("gravity", 9.8f),
-                        bounce = prefs.getFloat("bounce", 0.60f),
-                        damping = prefs.getFloat("damping", 0.99f),
-                        shake = prefs.getFloat("shake_threshold", 15.0f),
-                        dragThrow = prefs.getBoolean("enable_drag_throw", true),
+                        gravity = safeGetFloat("gravity", 9.8f),
+                        bounce = safeGetFloat("bounce", 0.60f),
+                        damping = safeGetFloat("damping", 0.99f),
+                        shake = safeGetFloat("shake_threshold", 15.0f),
+                        dragThrow = safeGetBoolean("enable_drag_throw", true),
                         isCustom = true
                     )
                     saveCustomPreset(preset)
@@ -234,7 +271,11 @@ class MainActivity : Activity() {
 
     private fun getCustomPresets(): MutableList<PhysicsPreset> {
         val list = mutableListOf<PhysicsPreset>()
-        val raw = prefs.getString("custom_presets", "[]") ?: "[]"
+        val raw = try {
+            prefs.getString("custom_presets", "[]") ?: "[]"
+        } catch (_: Throwable) {
+            "[]"
+        }
         try {
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
@@ -251,7 +292,7 @@ class MainActivity : Activity() {
                     )
                 )
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
         return list
     }
 
