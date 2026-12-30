@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 data class PhysicsPreset(
     val name: String,
@@ -21,9 +22,38 @@ data class PhysicsPreset(
     val isCustom: Boolean = false
 )
 
+data class AppStrings(
+    val builtInTitle: String,
+    val customTitle: String,
+    val noCustomPresets: String,
+    val savePresetBtn: String,
+    val dragThrowSwitch: String,
+    val gravityLabel: String,
+    val bounceLabel: String,
+    val dampingLabel: String,
+    val shakeLabel: String,
+    val settingsBtn: String,
+    val settingsTitle: String,
+    val systemLang: String,
+    val presetApplied: String,
+    val newPresetTitle: String,
+    val presetNameHint: String,
+    val save: String,
+    val cancel: String,
+    val deleteTitle: String,
+    val deleteConfirm: String,
+    val delete: String,
+    val presetNormal: String,
+    val presetMoon: String,
+    val presetAntiGravity: String,
+    val presetChaos: String,
+    val presetUnderwater: String
+)
+
 class MainActivity : Activity() {
 
     private lateinit var prefs: SharedPreferences
+    private lateinit var tr: AppStrings
 
     private lateinit var seekGravity: SeekBar
     private lateinit var seekBounce: SeekBar
@@ -38,12 +68,17 @@ class MainActivity : Activity() {
 
     private lateinit var customPresetsContainer: LinearLayout
 
-    private val builtInPresets = listOf(
-        PhysicsPreset("Обычный", 9.8f, 0.60f, 0.99f, 15.0f, true),
-        PhysicsPreset("Луна", 1.6f, 0.70f, 0.995f, 15.0f, true),
-        PhysicsPreset("Антигравитация", -5.0f, 0.60f, 0.99f, 15.0f, true),
-        PhysicsPreset("Хаос", 20.0f, 0.95f, 1.00f, 10.0f, true),
-        PhysicsPreset("Под водой", 2.0f, 0.15f, 0.90f, 18.0f, true)
+    private val supportedLanguages = listOf(
+        "system" to null, // Название подставится из текущего языка
+        "en" to "English",
+        "ru" to "Русский",
+        "uk" to "Українська",
+        "be" to "Беларуская",
+        "es" to "Español",
+        "it" to "Italiano",
+        "de" to "Deutsch",
+        "fr" to "Français",
+        "pt" to "Português"
     )
 
     @Suppress("DEPRECATION")
@@ -62,7 +97,7 @@ class MainActivity : Activity() {
             val errorView = ScrollView(this).apply {
                 setBackgroundColor(Color.BLACK)
                 addView(TextView(this@MainActivity).apply {
-                    text = "Ошибка запуска:\n\n${e.stackTraceToString()}"
+                    text = "Startup error:\n\n${e.stackTraceToString()}"
                     setTextColor(Color.RED)
                     textSize = 13f
                     setPadding(30, 60, 30, 60)
@@ -71,6 +106,275 @@ class MainActivity : Activity() {
             setContentView(errorView)
         }
     }
+
+    private fun resolveLanguageCode(): String {
+        val saved = try {
+            prefs.getString("app_language", "system") ?: "system"
+        } catch (_: Throwable) {
+            "system"
+        }
+        if (saved != "system") return saved
+
+        val sysLang = Locale.getDefault().language.lowercase(Locale.ROOT)
+        return when (sysLang) {
+            "ru", "uk", "be", "es", "it", "de", "fr", "pt", "en" -> sysLang
+            else -> "en"
+        }
+    }
+
+    private fun getStrings(lang: String): AppStrings = when (lang) {
+        "ru" -> AppStrings(
+            builtInTitle = "Встроенные пресеты",
+            customTitle = "Свои пресеты (долгое нажатие — удалить)",
+            noCustomPresets = "Пока нет своих пресетов",
+            savePresetBtn = "+ Сохранить текущие настройки как пресет",
+            dragThrowSwitch = "Захват и бросок иконок пальцем",
+            gravityLabel = "Гравитация: %.1f",
+            bounceLabel = "Отскок: %.2f",
+            dampingLabel = "Плавность / Среда (0.90 = вода): %.3f",
+            shakeLabel = "Порог тряски: %.1f",
+            settingsBtn = "⚙ Настройки (Язык)",
+            settingsTitle = "Язык приложения",
+            systemLang = "Системный (Авто)",
+            presetApplied = "Пресет «%s» применён",
+            newPresetTitle = "Новый пресет",
+            presetNameHint = "Название пресета",
+            save = "Сохранить",
+            cancel = "Отмена",
+            deleteTitle = "Удалить пресет?",
+            deleteConfirm = "Удалить «%s»?",
+            delete = "Удалить",
+            presetNormal = "Обычный",
+            presetMoon = "Луна",
+            presetAntiGravity = "Антигравитация",
+            presetChaos = "Хаос",
+            presetUnderwater = "Под водой"
+        )
+        "uk" -> AppStrings(
+            builtInTitle = "Вбудовані пресети",
+            customTitle = "Свої пресети (довге натискання — видалити)",
+            noCustomPresets = "Поки немає своїх пресетів",
+            savePresetBtn = "+ Зберегти поточні налаштування як пресет",
+            dragThrowSwitch = "Захоплення та кидок іконок пальцем",
+            gravityLabel = "Гравітація: %.1f",
+            bounceLabel = "Відскік: %.2f",
+            dampingLabel = "Плавність / Середовище (0.90 = вода): %.3f",
+            shakeLabel = "Поріг трясіння: %.1f",
+            settingsBtn = "⚙ Налаштування (Мова)",
+            settingsTitle = "Мова додатку",
+            systemLang = "Системна (Авто)",
+            presetApplied = "Пресет «%s» застосовано",
+            newPresetTitle = "Новий пресет",
+            presetNameHint = "Назва пресету",
+            save = "Зберегти",
+            cancel = "Скасувати",
+            deleteTitle = "Видалити пресет?",
+            deleteConfirm = "Видалити «%s»?",
+            delete = "Видалити",
+            presetNormal = "Звичайний",
+            presetMoon = "Місяць",
+            presetAntiGravity = "Антигравітація",
+            presetChaos = "Хаос",
+            presetUnderwater = "Під водою"
+        )
+        "be" -> AppStrings(
+            builtInTitle = "Убудаваныя прэсеты",
+            customTitle = "Свае прэсеты (доўгі націск — выдаліць)",
+            noCustomPresets = "Пакуль няма сваіх прэсетаў",
+            savePresetBtn = "+ Захаваць бягучыя налады як прэсет",
+            dragThrowSwitch = "Захоп і кідок іконак пальцам",
+            gravityLabel = "Гравітацыя: %.1f",
+            bounceLabel = "Адскок: %.2f",
+            dampingLabel = "Плыўнасць / Асяроддзе (0.90 = вада): %.3f",
+            shakeLabel = "Парог трасення: %.1f",
+            settingsBtn = "⚙ Налады (Мова)",
+            settingsTitle = "Мова праграмы",
+            systemLang = "Сістэмная (Аўта)",
+            presetApplied = "Прэсет «%s» прыменены",
+            newPresetTitle = "Новы прэсет",
+            presetNameHint = "Назва прэсета",
+            save = "Захаваць",
+            cancel = "Адмена",
+            deleteTitle = "Выдаліць прэсет?",
+            deleteConfirm = "Выдаліць «%s»?",
+            delete = "Выдаліць",
+            presetNormal = "Звычайны",
+            presetMoon = "Месяц",
+            presetAntiGravity = "Антыгравітацыя",
+            presetChaos = "Хаос",
+            presetUnderwater = "Пад вадой"
+        )
+        "es" -> AppStrings(
+            builtInTitle = "Ajustes preestablecidos",
+            customTitle = "Mis presets (mantén pulsado para borrar)",
+            noCustomPresets = "Aún no hay presets propios",
+            savePresetBtn = "+ Guardar configuración como preset",
+            dragThrowSwitch = "Agarrar y lanzar iconos con el dedo",
+            gravityLabel = "Gravedad: %.1f",
+            bounceLabel = "Rebote: %.2f",
+            dampingLabel = "Amortiguación (0.90 = agua): %.3f",
+            shakeLabel = "Umbral de agitación: %.1f",
+            settingsBtn = "⚙ Configuración (Idioma)",
+            settingsTitle = "Idioma de la aplicación",
+            systemLang = "Idioma del sistema (Auto)",
+            presetApplied = "Preset «%s» aplicado",
+            newPresetTitle = "Nuevo preset",
+            presetNameHint = "Nombre del preset",
+            save = "Guardar",
+            cancel = "Cancelar",
+            deleteTitle = "¿Eliminar preset?",
+            deleteConfirm = "¿Eliminar «%s»?",
+            delete = "Eliminar",
+            presetNormal = "Normal",
+            presetMoon = "Luna",
+            presetAntiGravity = "Antigravedad",
+            presetChaos = "Caos",
+            presetUnderwater = "Bajo el agua"
+        )
+        "it" -> AppStrings(
+            builtInTitle = "Preset predefiniti",
+            customTitle = "I miei preset (tieni premuto per eliminare)",
+            noCustomPresets = "Nessun preset personalizzato",
+            savePresetBtn = "+ Salva impostazioni come preset",
+            dragThrowSwitch = "Afferra e lancia le icone col dito",
+            gravityLabel = "Gravità: %.1f",
+            bounceLabel = "Rimbalzo: %.2f",
+            dampingLabel = "Attrito / Mezzo (0.90 = acqua): %.3f",
+            shakeLabel = "Soglia di scuotimento: %.1f",
+            settingsBtn = "⚙ Impostazioni (Lingua)",
+            settingsTitle = "Lingua dell'app",
+            systemLang = "Lingua di sistema (Auto)",
+            presetApplied = "Preset «%s» applicato",
+            newPresetTitle = "Nuovo preset",
+            presetNameHint = "Nome del preset",
+            save = "Salva",
+            cancel = "Annulla",
+            deleteTitle = "Eliminare il preset?",
+            deleteConfirm = "Eliminare «%s»?",
+            delete = "Elimina",
+            presetNormal = "Normale",
+            presetMoon = "Luna",
+            presetAntiGravity = "Antigravità",
+            presetChaos = "Caos",
+            presetUnderwater = "Sott'acqua"
+        )
+        "de" -> AppStrings(
+            builtInTitle = "Standard-Presets",
+            customTitle = "Eigene Presets (lange drücken zum Löschen)",
+            noCustomPresets = "Noch keine eigenen Presets",
+            savePresetBtn = "+ Aktuelle Einstellungen als Preset speichern",
+            dragThrowSwitch = "Icons mit dem Finger greifen & werfen",
+            gravityLabel = "Schwerkraft: %.1f",
+            bounceLabel = "Abprall: %.2f",
+            dampingLabel = "Dämpfung (0.90 = Wasser): %.3f",
+            shakeLabel = "Schüttel-Schwelle: %.1f",
+            settingsBtn = "⚙ Einstellungen (Sprache)",
+            settingsTitle = "App-Sprache",
+            systemLang = "Systemsprache (Auto)",
+            presetApplied = "Preset «%s» angewendet",
+            newPresetTitle = "Neues Preset",
+            presetNameHint = "Preset-Name",
+            save = "Speichern",
+            cancel = "Abbrechen",
+            deleteTitle = "Preset löschen?",
+            deleteConfirm = "«%s» löschen?",
+            delete = "Löschen",
+            presetNormal = "Normal",
+            presetMoon = "Mond",
+            presetAntiGravity = "Antigravitation",
+            presetChaos = "Chaos",
+            presetUnderwater = "Unter Wasser"
+        )
+        "fr" -> AppStrings(
+            builtInTitle = "Préréglages intégrés",
+            customTitle = "Mes préréglages (appui long pour supprimer)",
+            noCustomPresets = "Aucun préréglage personnalisé",
+            savePresetBtn = "+ Enregistrer comme préréglage",
+            dragThrowSwitch = "Saisir et lancer les icônes au doigt",
+            gravityLabel = "Gravité : %.1f",
+            bounceLabel = "Rebond : %.2f",
+            dampingLabel = "Amortissement (0.90 = eau) : %.3f",
+            shakeLabel = "Seuil de secousse : %.1f",
+            settingsBtn = "⚙ Paramètres (Langue)",
+            settingsTitle = "Langue de l'application",
+            systemLang = "Langue du système (Auto)",
+            presetApplied = "Préréglage «%s» appliqué",
+            newPresetTitle = "Nouveau préréglage",
+            presetNameHint = "Nom du préréglage",
+            save = "Enregistrer",
+            cancel = "Annuler",
+            deleteTitle = "Supprimer le préréglage ?",
+            deleteConfirm = "Supprimer «%s» ?",
+            delete = "Supprimer",
+            presetNormal = "Normal",
+            presetMoon = "Lune",
+            presetAntiGravity = "Antigravité",
+            presetChaos = "Chaos",
+            presetUnderwater = "Sous l'eau"
+        )
+        "pt" -> AppStrings(
+            builtInTitle = "Predefinições",
+            customTitle = "Minhas predefinições (segure para excluir)",
+            noCustomPresets = "Nenhuma predefinição personalizada",
+            savePresetBtn = "+ Salvar configurações como predefinição",
+            dragThrowSwitch = "Arrastar e jogar ícones com o dedo",
+            gravityLabel = "Gravidade: %.1f",
+            bounceLabel = "Quique: %.2f",
+            dampingLabel = "Amortecimento (0.90 = água): %.3f",
+            shakeLabel = "Limite de agitação: %.1f",
+            settingsBtn = "⚙ Configurações (Idioma)",
+            settingsTitle = "Idioma do aplicativo",
+            systemLang = "Idioma do sistema (Auto)",
+            presetApplied = "Predefinição «%s» aplicada",
+            newPresetTitle = "Nova predefinição",
+            presetNameHint = "Nome da predefinição",
+            save = "Salvar",
+            cancel = "Cancelar",
+            deleteTitle = "Excluir predefinição?",
+            deleteConfirm = "Excluir «%s»?",
+            delete = "Excluir",
+            presetNormal = "Normal",
+            presetMoon = "Lua",
+            presetAntiGravity = "Antigravidade",
+            presetChaos = "Caos",
+            presetUnderwater = "Debaixo d'água"
+        )
+        else -> AppStrings(
+            builtInTitle = "Built-in presets",
+            customTitle = "Custom presets (long press to delete)",
+            noCustomPresets = "No custom presets yet",
+            savePresetBtn = "+ Save current settings as preset",
+            dragThrowSwitch = "Grab & throw icons with finger",
+            gravityLabel = "Gravity: %.1f",
+            bounceLabel = "Bounce: %.2f",
+            dampingLabel = "Damping / Medium (0.90 = water): %.3f",
+            shakeLabel = "Shake threshold: %.1f",
+            settingsBtn = "⚙ Settings (Language)",
+            settingsTitle = "App Language",
+            systemLang = "System default (Auto)",
+            presetApplied = "Preset \"%s\" applied",
+            newPresetTitle = "New preset",
+            presetNameHint = "Preset name",
+            save = "Save",
+            cancel = "Cancel",
+            deleteTitle = "Delete preset?",
+            deleteConfirm = "Delete \"%s\"?",
+            delete = "Delete",
+            presetNormal = "Normal",
+            presetMoon = "Moon",
+            presetAntiGravity = "Antigravity",
+            presetChaos = "Chaos",
+            presetUnderwater = "Underwater"
+        )
+    }
+
+    private fun getBuiltInPresets(): List<PhysicsPreset> = listOf(
+        PhysicsPreset(tr.presetNormal, 9.8f, 0.60f, 0.99f, 15.0f, true),
+        PhysicsPreset(tr.presetMoon, 1.6f, 0.70f, 0.995f, 15.0f, true),
+        PhysicsPreset(tr.presetAntiGravity, -5.0f, 0.60f, 0.99f, 15.0f, true),
+        PhysicsPreset(tr.presetChaos, 20.0f, 0.95f, 1.00f, 10.0f, true),
+        PhysicsPreset(tr.presetUnderwater, 2.0f, 0.15f, 0.90f, 18.0f, true)
+    )
 
     private fun safeGetFloat(key: String, default: Float): Float {
         return try {
@@ -97,6 +401,8 @@ class MainActivity : Activity() {
     }
 
     private fun buildUI() {
+        tr = getStrings(resolveLanguageCode())
+
         val scrollView = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#121212"))
         }
@@ -114,24 +420,24 @@ class MainActivity : Activity() {
         })
 
         // Встроенные пресеты
-        root.addView(makeSectionTitle("Встроенные пресеты"))
+        root.addView(makeSectionTitle(tr.builtInTitle))
         val builtInScroll = HorizontalScrollView(this)
         val builtInRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        builtInPresets.forEach { preset ->
+        getBuiltInPresets().forEach { preset ->
             builtInRow.addView(makePresetButton(preset))
         }
         builtInScroll.addView(builtInRow)
         root.addView(builtInScroll)
 
         // Свои пресеты
-        root.addView(makeSectionTitle("Свои пресеты (долгое нажатие — удалить)"))
+        root.addView(makeSectionTitle(tr.customTitle))
         val customScroll = HorizontalScrollView(this)
         customPresetsContainer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         customScroll.addView(customPresetsContainer)
         root.addView(customScroll)
 
         val btnSavePreset = Button(this).apply {
-            text = "+ Сохранить текущие настройки как пресет"
+            text = tr.savePresetBtn
             setBackgroundColor(Color.parseColor("#2E7D32"))
             setTextColor(Color.WHITE)
             setOnClickListener { showSavePresetDialog() }
@@ -143,7 +449,7 @@ class MainActivity : Activity() {
 
         // Тумблер захвата и броска
         switchDragThrow = Switch(this).apply {
-            text = "Захват и бросок иконок пальцем"
+            text = tr.dragThrowSwitch
             textSize = 16f
             setTextColor(Color.WHITE)
             isChecked = safeGetBoolean("enable_drag_throw", true)
@@ -175,6 +481,18 @@ class MainActivity : Activity() {
         root.addView(tvShake)
         root.addView(seekShake)
 
+        // Кнопка настроек (выбор языка) снизу
+        val btnSettings = Button(this).apply {
+            text = tr.settingsBtn
+            setBackgroundColor(Color.parseColor("#2A2A2A"))
+            setTextColor(Color.WHITE)
+            setOnClickListener { showLanguageSettingsDialog() }
+        }
+        root.addView(btnSettings, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = 50 })
+
         scrollView.addView(root)
         setContentView(scrollView)
 
@@ -183,28 +501,53 @@ class MainActivity : Activity() {
         refreshCustomPresetsUI()
     }
 
+    private fun showLanguageSettingsDialog() {
+        val currentSaved = try {
+            prefs.getString("app_language", "system") ?: "system"
+        } catch (_: Throwable) {
+            "system"
+        }
+
+        val labels = supportedLanguages.map { (code, name) ->
+            if (code == "system") tr.systemLang else (name ?: code)
+        }.toTypedArray()
+
+        val checkedIndex = supportedLanguages.indexOfFirst { it.first == currentSaved }.coerceAtLeast(0)
+
+        AlertDialog.Builder(this)
+            .setTitle(tr.settingsTitle)
+            .setSingleChoiceItems(labels, checkedIndex) { dialog, which ->
+                val selectedCode = supportedLanguages[which].first
+                prefs.edit().putString("app_language", selectedCode).apply()
+                dialog.dismiss()
+                buildUI()
+            }
+            .setNegativeButton(tr.cancel, null)
+            .show()
+    }
+
     private fun setupSeekBars() {
         seekGravity.setOnSeekBarChangeListener(simpleSeekListener { p ->
             val value = (p - 150) / 10f
-            tvGravity.text = "Гравитация: %.1f".format(value)
+            tvGravity.text = tr.gravityLabel.format(value)
             prefs.edit().putFloat("gravity", value).apply()
         })
 
         seekBounce.setOnSeekBarChangeListener(simpleSeekListener { p ->
             val value = p / 100f
-            tvBounce.text = "Отскок: %.2f".format(value)
+            tvBounce.text = tr.bounceLabel.format(value)
             prefs.edit().putFloat("bounce", value).apply()
         })
 
         seekDamping.setOnSeekBarChangeListener(simpleSeekListener { p ->
             val value = 0.80f + (p / 1000f)
-            tvDamping.text = "Плавность / Среда (0.90 = вода): %.3f".format(value)
+            tvDamping.text = tr.dampingLabel.format(value)
             prefs.edit().putFloat("damping", value).apply()
         })
 
         seekShake.setOnSeekBarChangeListener(simpleSeekListener { p ->
             val value = 5.0f + (p / 10f)
-            tvShake.text = "Порог тряски: %.1f".format(value)
+            tvShake.text = tr.shakeLabel.format(value)
             prefs.edit().putFloat("shake_threshold", value).apply()
         })
     }
@@ -222,10 +565,10 @@ class MainActivity : Activity() {
         seekShake.progress = ((s - 5.0f) * 10f).toInt().coerceIn(0, 250)
         switchDragThrow.isChecked = dt
 
-        tvGravity.text = "Гравитация: %.1f".format(g)
-        tvBounce.text = "Отскок: %.2f".format(b)
-        tvDamping.text = "Плавность / Среда (0.90 = вода): %.3f".format(d)
-        tvShake.text = "Порог тряски: %.1f".format(s)
+        tvGravity.text = tr.gravityLabel.format(g)
+        tvBounce.text = tr.bounceLabel.format(b)
+        tvDamping.text = tr.dampingLabel.format(d)
+        tvShake.text = tr.shakeLabel.format(s)
     }
 
     private fun applyPreset(preset: PhysicsPreset) {
@@ -238,17 +581,17 @@ class MainActivity : Activity() {
             .apply()
 
         loadCurrentValuesToUI()
-        Toast.makeText(this, "Пресет «${preset.name}» применён", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, tr.presetApplied.format(preset.name), Toast.LENGTH_SHORT).show()
     }
 
     private fun showSavePresetDialog() {
         val input = EditText(this).apply {
-            hint = "Название пресета"
+            hint = tr.presetNameHint
         }
         AlertDialog.Builder(this)
-            .setTitle("Новый пресет")
+            .setTitle(tr.newPresetTitle)
             .setView(input)
-            .setPositiveButton("Сохранить") { _, _ ->
+            .setPositiveButton(tr.save) { _, _ ->
                 val name = input.text.toString().trim()
                 if (name.isNotEmpty()) {
                     val preset = PhysicsPreset(
@@ -264,7 +607,7 @@ class MainActivity : Activity() {
                     refreshCustomPresetsUI()
                 }
             }
-            .setNegativeButton("Отмена", null)
+            .setNegativeButton(tr.cancel, null)
             .show()
     }
 
@@ -329,7 +672,7 @@ class MainActivity : Activity() {
         val list = getCustomPresets()
         if (list.isEmpty()) {
             customPresetsContainer.addView(TextView(this).apply {
-                text = "Пока нет своих пресетов"
+                text = tr.noCustomPresets
                 setTextColor(Color.GRAY)
                 setPadding(10, 16, 10, 16)
             })
@@ -355,10 +698,10 @@ class MainActivity : Activity() {
             if (preset.isCustom) {
                 setOnLongClickListener {
                     AlertDialog.Builder(this@MainActivity)
-                        .setTitle("Удалить пресет?")
-                        .setMessage("Удалить «${preset.name}»?")
-                        .setPositiveButton("Удалить") { _, _ -> deleteCustomPreset(preset.name) }
-                        .setNegativeButton("Отмена", null)
+                        .setTitle(tr.deleteTitle)
+                        .setMessage(tr.deleteConfirm.format(preset.name))
+                        .setPositiveButton(tr.delete) { _, _ -> deleteCustomPreset(preset.name) }
+                        .setNegativeButton(tr.cancel, null)
                         .show()
                     true
                 }
