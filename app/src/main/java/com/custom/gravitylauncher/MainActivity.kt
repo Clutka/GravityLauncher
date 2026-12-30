@@ -4,9 +4,15 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,15 +29,17 @@ data class PhysicsPreset(
 )
 
 data class AppStrings(
+    val subtitle: String,
     val builtInTitle: String,
     val customTitle: String,
     val noCustomPresets: String,
     val savePresetBtn: String,
+    val physicsCardTitle: String,
     val dragThrowSwitch: String,
-    val gravityLabel: String,
-    val bounceLabel: String,
-    val dampingLabel: String,
-    val shakeLabel: String,
+    val gravityTitle: String,
+    val bounceTitle: String,
+    val dampingTitle: String,
+    val shakeTitle: String,
     val settingsBtn: String,
     val settingsTitle: String,
     val systemLang: String,
@@ -61,15 +69,25 @@ class MainActivity : Activity() {
     private lateinit var seekShake: SeekBar
     private lateinit var switchDragThrow: Switch
 
-    private lateinit var tvGravity: TextView
-    private lateinit var tvBounce: TextView
-    private lateinit var tvDamping: TextView
-    private lateinit var tvShake: TextView
+    private lateinit var tvGravityVal: TextView
+    private lateinit var tvBounceVal: TextView
+    private lateinit var tvDampingVal: TextView
+    private lateinit var tvShakeVal: TextView
 
+    private lateinit var builtInPresetsContainer: LinearLayout
     private lateinit var customPresetsContainer: LinearLayout
 
+    private var activePresetName: String? = null
+
+    // Палитра: Космос / Глассморфизм / Неон
+    private val colorNeonCyan = Color.parseColor("#00E5FF")
+    private val colorNeonPurple = Color.parseColor("#7C4DFF")
+    private val colorNeonPink = Color.parseColor("#E040FB")
+    private val colorTextPrimary = Color.parseColor("#F5F7FF")
+    private val colorTextSecondary = Color.parseColor("#9AA6C8")
+
     private val supportedLanguages = listOf(
-        "system" to null, // Название подставится из текущего языка
+        "system" to null,
         "en" to "English",
         "ru" to "Русский",
         "uk" to "Українська",
@@ -84,6 +102,12 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Окрашиваем системные панели под космический фон
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            window.statusBarColor = Color.parseColor("#070B19")
+            window.navigationBarColor = Color.parseColor("#091426")
+        }
 
         try {
             prefs = try {
@@ -100,12 +124,15 @@ class MainActivity : Activity() {
                     text = "Startup error:\n\n${e.stackTraceToString()}"
                     setTextColor(Color.RED)
                     textSize = 13f
-                    setPadding(30, 60, 30, 60)
+                    setPadding(dp(16), dp(32), dp(16), dp(32))
                 })
             }
             setContentView(errorView)
         }
     }
+
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
 
     private fun resolveLanguageCode(): String {
         val saved = try {
@@ -124,16 +151,18 @@ class MainActivity : Activity() {
 
     private fun getStrings(lang: String): AppStrings = when (lang) {
         "ru" -> AppStrings(
-            builtInTitle = "Встроенные пресеты",
-            customTitle = "Свои пресеты (долгое нажатие — удалить)",
+            subtitle = "Физический движок рабочего стола",
+            builtInTitle = "ВСТРОЕННЫЕ ПРЕСЕТЫ",
+            customTitle = "СВОИ ПРЕСЕТЫ (УДЕРЖАНИЕ — УДАЛИТЬ)",
             noCustomPresets = "Пока нет своих пресетов",
-            savePresetBtn = "+ Сохранить текущие настройки как пресет",
+            savePresetBtn = "+ Сохранить как пресет",
+            physicsCardTitle = "ПАРАМЕТРЫ ФИЗИКИ",
             dragThrowSwitch = "Захват и бросок иконок пальцем",
-            gravityLabel = "Гравитация: %.1f",
-            bounceLabel = "Отскок: %.2f",
-            dampingLabel = "Плавность / Среда (0.90 = вода): %.3f",
-            shakeLabel = "Порог тряски: %.1f",
-            settingsBtn = "⚙ Настройки (Язык)",
+            gravityTitle = "Гравитация",
+            bounceTitle = "Отскок",
+            dampingTitle = "Среда (0.90 = вода)",
+            shakeTitle = "Порог тряски",
+            settingsBtn = "⚙ Настройки языка",
             settingsTitle = "Язык приложения",
             systemLang = "Системный (Авто)",
             presetApplied = "Пресет «%s» применён",
@@ -151,16 +180,18 @@ class MainActivity : Activity() {
             presetUnderwater = "Под водой"
         )
         "uk" -> AppStrings(
-            builtInTitle = "Вбудовані пресети",
-            customTitle = "Свої пресети (довге натискання — видалити)",
+            subtitle = "Фізичний рушій робочого столу",
+            builtInTitle = "ВБУДОВАНІ ПРЕСЕТИ",
+            customTitle = "СВОЇ ПРЕСЕТИ (УТРИМАННЯ — ВИДАЛИТИ)",
             noCustomPresets = "Поки немає своїх пресетів",
-            savePresetBtn = "+ Зберегти поточні налаштування як пресет",
+            savePresetBtn = "+ Зберегти як пресет",
+            physicsCardTitle = "ПАРАМЕТРИ ФІЗИКИ",
             dragThrowSwitch = "Захоплення та кидок іконок пальцем",
-            gravityLabel = "Гравітація: %.1f",
-            bounceLabel = "Відскік: %.2f",
-            dampingLabel = "Плавність / Середовище (0.90 = вода): %.3f",
-            shakeLabel = "Поріг трясіння: %.1f",
-            settingsBtn = "⚙ Налаштування (Мова)",
+            gravityTitle = "Гравітація",
+            bounceTitle = "Відскік",
+            dampingTitle = "Середовище (0.90 = вода)",
+            shakeTitle = "Поріг трясіння",
+            settingsBtn = "⚙ Налаштування мови",
             settingsTitle = "Мова додатку",
             systemLang = "Системна (Авто)",
             presetApplied = "Пресет «%s» застосовано",
@@ -178,16 +209,18 @@ class MainActivity : Activity() {
             presetUnderwater = "Під водою"
         )
         "be" -> AppStrings(
-            builtInTitle = "Убудаваныя прэсеты",
-            customTitle = "Свае прэсеты (доўгі націск — выдаліць)",
+            subtitle = "Фізічны рухавік працоўнага стала",
+            builtInTitle = "УБУДАВАНЫЯ ПРЭСЕТЫ",
+            customTitle = "СВАЕ ПРЭСЕТЫ (УТРЫМАННЕ — ВЫДАЛІЦЬ)",
             noCustomPresets = "Пакуль няма сваіх прэсетаў",
-            savePresetBtn = "+ Захаваць бягучыя налады як прэсет",
+            savePresetBtn = "+ Захаваць як прэсет",
+            physicsCardTitle = "ПАРАМЕТРЫ ФІЗІКІ",
             dragThrowSwitch = "Захоп і кідок іконак пальцам",
-            gravityLabel = "Гравітацыя: %.1f",
-            bounceLabel = "Адскок: %.2f",
-            dampingLabel = "Плыўнасць / Асяроддзе (0.90 = вада): %.3f",
-            shakeLabel = "Парог трасення: %.1f",
-            settingsBtn = "⚙ Налады (Мова)",
+            gravityTitle = "Гравітацыя",
+            bounceTitle = "Адскок",
+            dampingTitle = "Асяроддзе (0.90 = вада)",
+            shakeTitle = "Парог трасення",
+            settingsBtn = "⚙ Налады мовы",
             settingsTitle = "Мова праграмы",
             systemLang = "Сістэмная (Аўта)",
             presetApplied = "Прэсет «%s» прыменены",
@@ -205,16 +238,18 @@ class MainActivity : Activity() {
             presetUnderwater = "Пад вадой"
         )
         "es" -> AppStrings(
-            builtInTitle = "Ajustes preestablecidos",
-            customTitle = "Mis presets (mantén pulsado para borrar)",
+            subtitle = "Motor de física para el lanzador",
+            builtInTitle = "PRESETS INTEGRADOS",
+            customTitle = "MIS PRESETS (MANTENER PARA BORRAR)",
             noCustomPresets = "Aún no hay presets propios",
-            savePresetBtn = "+ Guardar configuración como preset",
+            savePresetBtn = "+ Guardar como preset",
+            physicsCardTitle = "PARÁMETROS DE FÍSICA",
             dragThrowSwitch = "Agarrar y lanzar iconos con el dedo",
-            gravityLabel = "Gravedad: %.1f",
-            bounceLabel = "Rebote: %.2f",
-            dampingLabel = "Amortiguación (0.90 = agua): %.3f",
-            shakeLabel = "Umbral de agitación: %.1f",
-            settingsBtn = "⚙ Configuración (Idioma)",
+            gravityTitle = "Gravedad",
+            bounceTitle = "Rebote",
+            dampingTitle = "Medio (0.90 = agua)",
+            shakeTitle = "Umbral de agitación",
+            settingsBtn = "⚙ Idioma",
             settingsTitle = "Idioma de la aplicación",
             systemLang = "Idioma del sistema (Auto)",
             presetApplied = "Preset «%s» aplicado",
@@ -232,16 +267,18 @@ class MainActivity : Activity() {
             presetUnderwater = "Bajo el agua"
         )
         "it" -> AppStrings(
-            builtInTitle = "Preset predefiniti",
-            customTitle = "I miei preset (tieni premuto per eliminare)",
+            subtitle = "Motore fisico per il launcher",
+            builtInTitle = "PRESET PREDEFINITI",
+            customTitle = "I MIEI PRESET (TIENI PREMUTO PER ELIMINARE)",
             noCustomPresets = "Nessun preset personalizzato",
-            savePresetBtn = "+ Salva impostazioni come preset",
+            savePresetBtn = "+ Salva come preset",
+            physicsCardTitle = "PARAMETRI FISICI",
             dragThrowSwitch = "Afferra e lancia le icone col dito",
-            gravityLabel = "Gravità: %.1f",
-            bounceLabel = "Rimbalzo: %.2f",
-            dampingLabel = "Attrito / Mezzo (0.90 = acqua): %.3f",
-            shakeLabel = "Soglia di scuotimento: %.1f",
-            settingsBtn = "⚙ Impostazioni (Lingua)",
+            gravityTitle = "Gravità",
+            bounceTitle = "Rimbalzo",
+            dampingTitle = "Mezzo (0.90 = acqua)",
+            shakeTitle = "Soglia di scuotimento",
+            settingsBtn = "⚙ Lingua",
             settingsTitle = "Lingua dell'app",
             systemLang = "Lingua di sistema (Auto)",
             presetApplied = "Preset «%s» applicato",
@@ -259,16 +296,18 @@ class MainActivity : Activity() {
             presetUnderwater = "Sott'acqua"
         )
         "de" -> AppStrings(
-            builtInTitle = "Standard-Presets",
-            customTitle = "Eigene Presets (lange drücken zum Löschen)",
+            subtitle = "Physik-Engine für den Launcher",
+            builtInTitle = "STANDARD-PRESETS",
+            customTitle = "EIGENE PRESETS (LANGE DRÜCKEN = LÖSCHEN)",
             noCustomPresets = "Noch keine eigenen Presets",
-            savePresetBtn = "+ Aktuelle Einstellungen als Preset speichern",
+            savePresetBtn = "+ Als Preset speichern",
+            physicsCardTitle = "PHYSIK-PARAMETER",
             dragThrowSwitch = "Icons mit dem Finger greifen & werfen",
-            gravityLabel = "Schwerkraft: %.1f",
-            bounceLabel = "Abprall: %.2f",
-            dampingLabel = "Dämpfung (0.90 = Wasser): %.3f",
-            shakeLabel = "Schüttel-Schwelle: %.1f",
-            settingsBtn = "⚙ Einstellungen (Sprache)",
+            gravityTitle = "Schwerkraft",
+            bounceTitle = "Abprall",
+            dampingTitle = "Dämpfung (0.90 = Wasser)",
+            shakeTitle = "Schüttel-Schwelle",
+            settingsBtn = "⚙ Sprache",
             settingsTitle = "App-Sprache",
             systemLang = "Systemsprache (Auto)",
             presetApplied = "Preset «%s» angewendet",
@@ -286,16 +325,18 @@ class MainActivity : Activity() {
             presetUnderwater = "Unter Wasser"
         )
         "fr" -> AppStrings(
-            builtInTitle = "Préréglages intégrés",
-            customTitle = "Mes préréglages (appui long pour supprimer)",
+            subtitle = "Moteur physique du lanceur",
+            builtInTitle = "PRÉRÉGLAGES INTÉGRÉS",
+            customTitle = "MES PRÉRÉGLAGES (APPUI LONG = SUPPRIMER)",
             noCustomPresets = "Aucun préréglage personnalisé",
-            savePresetBtn = "+ Enregistrer comme préréglage",
+            savePresetBtn = "+ Enregistrer le préréglage",
+            physicsCardTitle = "PARAMÈTRES PHYSIQUES",
             dragThrowSwitch = "Saisir et lancer les icônes au doigt",
-            gravityLabel = "Gravité : %.1f",
-            bounceLabel = "Rebond : %.2f",
-            dampingLabel = "Amortissement (0.90 = eau) : %.3f",
-            shakeLabel = "Seuil de secousse : %.1f",
-            settingsBtn = "⚙ Paramètres (Langue)",
+            gravityTitle = "Gravité",
+            bounceTitle = "Rebond",
+            dampingTitle = "Milieu (0.90 = eau)",
+            shakeTitle = "Seuil de secousse",
+            settingsBtn = "⚙ Langue",
             settingsTitle = "Langue de l'application",
             systemLang = "Langue du système (Auto)",
             presetApplied = "Préréglage «%s» appliqué",
@@ -313,16 +354,18 @@ class MainActivity : Activity() {
             presetUnderwater = "Sous l'eau"
         )
         "pt" -> AppStrings(
-            builtInTitle = "Predefinições",
-            customTitle = "Minhas predefinições (segure para excluir)",
+            subtitle = "Motor de física para o launcher",
+            builtInTitle = "PREDEFINIÇÕES",
+            customTitle = "MINHAS PREDEFINIÇÕES (SEGURE PARA EXCLUIR)",
             noCustomPresets = "Nenhuma predefinição personalizada",
-            savePresetBtn = "+ Salvar configurações como predefinição",
+            savePresetBtn = "+ Salvar como predefinição",
+            physicsCardTitle = "PARÂMETROS DE FÍSICA",
             dragThrowSwitch = "Arrastar e jogar ícones com o dedo",
-            gravityLabel = "Gravidade: %.1f",
-            bounceLabel = "Quique: %.2f",
-            dampingLabel = "Amortecimento (0.90 = água): %.3f",
-            shakeLabel = "Limite de agitação: %.1f",
-            settingsBtn = "⚙ Configurações (Idioma)",
+            gravityTitle = "Gravidade",
+            bounceTitle = "Quique",
+            dampingTitle = "Meio (0.90 = água)",
+            shakeTitle = "Limite de agitação",
+            settingsBtn = "⚙ Idioma",
             settingsTitle = "Idioma do aplicativo",
             systemLang = "Idioma do sistema (Auto)",
             presetApplied = "Predefinição «%s» aplicada",
@@ -340,16 +383,18 @@ class MainActivity : Activity() {
             presetUnderwater = "Debaixo d'água"
         )
         else -> AppStrings(
-            builtInTitle = "Built-in presets",
-            customTitle = "Custom presets (long press to delete)",
+            subtitle = "Launcher gravity physics engine",
+            builtInTitle = "BUILT-IN PRESETS",
+            customTitle = "CUSTOM PRESETS (HOLD TO DELETE)",
             noCustomPresets = "No custom presets yet",
-            savePresetBtn = "+ Save current settings as preset",
+            savePresetBtn = "+ Save as preset",
+            physicsCardTitle = "PHYSICS PARAMETERS",
             dragThrowSwitch = "Grab & throw icons with finger",
-            gravityLabel = "Gravity: %.1f",
-            bounceLabel = "Bounce: %.2f",
-            dampingLabel = "Damping / Medium (0.90 = water): %.3f",
-            shakeLabel = "Shake threshold: %.1f",
-            settingsBtn = "⚙ Settings (Language)",
+            gravityTitle = "Gravity",
+            bounceTitle = "Bounce",
+            dampingTitle = "Medium (0.90 = water)",
+            shakeTitle = "Shake threshold",
+            settingsBtn = "⚙ Language Settings",
             settingsTitle = "App Language",
             systemLang = "System default (Auto)",
             presetApplied = "Preset \"%s\" applied",
@@ -400,105 +445,356 @@ class MainActivity : Activity() {
         }
     }
 
+    // --- Генераторы Glassmorphism & Neon фонов ---
+
+    private fun makeCosmicBackground(): GradientDrawable = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        intArrayOf(
+            Color.parseColor("#070B19"),
+            Color.parseColor("#160F33"),
+            Color.parseColor("#091426")
+        )
+    )
+
+    private fun makeGlassCardBackground(): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(22).toFloat()
+        setColor(Color.parseColor("#1AFFFFFF")) // полупрозрачное стекло
+        setStroke(dp(1), Color.parseColor("#33FFFFFF")) // тонкий блик по краю
+    }
+
+    private fun makeChipBackground(isActive: Boolean, isCustom: Boolean): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(50).toFloat()
+        if (isActive) {
+            val start = if (isCustom) colorNeonPurple else colorNeonCyan
+            val end = if (isCustom) colorNeonPink else colorNeonPurple
+            orientation = GradientDrawable.Orientation.LEFT_RIGHT
+            colors = intArrayOf(start, end)
+            setStroke(dp(1), Color.parseColor("#99FFFFFF"))
+        } else {
+            setColor(Color.parseColor("#22FFFFFF"))
+            setStroke(
+                dp(1),
+                if (isCustom) Color.parseColor("#667C4DFF") else Color.parseColor("#40FFFFFF")
+            )
+        }
+    }
+
+    private fun makeNeonButtonBackground(startHex: String, endHex: String): GradientDrawable = GradientDrawable(
+        GradientDrawable.Orientation.LEFT_RIGHT,
+        intArrayOf(Color.parseColor(startHex), Color.parseColor(endHex))
+    ).apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(16).toFloat()
+        setStroke(dp(1), Color.parseColor("#55FFFFFF"))
+    }
+
+    private fun makeValueBadgeBackground(): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(10).toFloat()
+        setColor(Color.parseColor("#2600E5FF"))
+        setStroke(dp(1), Color.parseColor("#5500E5FF"))
+    }
+
+    private fun styleNeonSeekBar(seekBar: SeekBar) {
+        seekBar.progressTintList = ColorStateList.valueOf(colorNeonCyan)
+        seekBar.thumbTintList = ColorStateList.valueOf(colorNeonCyan)
+        seekBar.progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#33FFFFFF"))
+    }
+
+    // --- Построение интерфейса ---
+
     private fun buildUI() {
         tr = getStrings(resolveLanguageCode())
 
         val scrollView = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#121212"))
+            background = makeCosmicBackground()
+            isFillViewport = true
         }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(40, 60, 40, 80)
+            setPadding(dp(18), dp(26), dp(18), dp(36))
         }
 
-        root.addView(TextView(this).apply {
-            text = "GravityLauncher 1.4"
-            textSize = 24f
-            setTextColor(Color.WHITE)
-            setPadding(0, 0, 0, 30)
+        // 1. Шапка: Название + кнопка языка справа
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, dp(4), dp(20))
+        }
+
+        val titleBlock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        titleBlock.addView(TextView(this).apply {
+            text = "GravityLauncher"
+            textSize = 26f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(colorTextPrimary)
         })
 
-        // Встроенные пресеты
-        root.addView(makeSectionTitle(tr.builtInTitle))
-        val builtInScroll = HorizontalScrollView(this)
-        val builtInRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        getBuiltInPresets().forEach { preset ->
-            builtInRow.addView(makePresetButton(preset))
-        }
-        builtInScroll.addView(builtInRow)
-        root.addView(builtInScroll)
+        titleBlock.addView(TextView(this).apply {
+            text = "${tr.subtitle} • v1.4"
+            textSize = 13f
+            setTextColor(colorNeonCyan)
+            setPadding(0, dp(2), 0, 0)
+        })
 
-        // Свои пресеты
-        root.addView(makeSectionTitle(tr.customTitle))
-        val customScroll = HorizontalScrollView(this)
-        customPresetsContainer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        customScroll.addView(customPresetsContainer)
-        root.addView(customScroll)
-
-        val btnSavePreset = Button(this).apply {
-            text = tr.savePresetBtn
-            setBackgroundColor(Color.parseColor("#2E7D32"))
-            setTextColor(Color.WHITE)
-            setOnClickListener { showSavePresetDialog() }
-        }
-        root.addView(btnSavePreset, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = 20; bottomMargin = 30 })
-
-        // Тумблер захвата и броска
-        switchDragThrow = Switch(this).apply {
-            text = tr.dragThrowSwitch
-            textSize = 16f
-            setTextColor(Color.WHITE)
-            isChecked = safeGetBoolean("enable_drag_throw", true)
-            setPadding(0, 20, 0, 30)
-            setOnCheckedChangeListener { _, isChecked ->
-                prefs.edit().putBoolean("enable_drag_throw", isChecked).apply()
-            }
-        }
-        root.addView(switchDragThrow)
-
-        // Ползунки
-        tvGravity = makeValueLabel()
-        seekGravity = SeekBar(this).apply { max = 400 }
-        root.addView(tvGravity)
-        root.addView(seekGravity)
-
-        tvBounce = makeValueLabel()
-        seekBounce = SeekBar(this).apply { max = 100 }
-        root.addView(tvBounce)
-        root.addView(seekBounce)
-
-        tvDamping = makeValueLabel()
-        seekDamping = SeekBar(this).apply { max = 200 }
-        root.addView(tvDamping)
-        root.addView(seekDamping)
-
-        tvShake = makeValueLabel()
-        seekShake = SeekBar(this).apply { max = 250 }
-        root.addView(tvShake)
-        root.addView(seekShake)
-
-        // Кнопка настроек (выбор языка) снизу
-        val btnSettings = Button(this).apply {
-            text = tr.settingsBtn
-            setBackgroundColor(Color.parseColor("#2A2A2A"))
-            setTextColor(Color.WHITE)
+        val btnHeaderLang = TextView(this).apply {
+            text = "⚙"
+            textSize = 22f
+            setTextColor(colorTextPrimary)
+            gravity = Gravity.CENTER
+            background = makeGlassCardBackground().apply { cornerRadius = dp(14).toFloat() }
+            layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
             setOnClickListener { showLanguageSettingsDialog() }
         }
-        root.addView(btnSettings, LinearLayout.LayoutParams(
+
+        headerRow.addView(titleBlock)
+        headerRow.addView(btnHeaderLang)
+        root.addView(headerRow)
+
+        // 2. Стеклянная карточка: Пресеты
+        val presetsCard = makeGlassCard()
+
+        presetsCard.addView(makeCardSectionLabel(tr.builtInTitle))
+        val builtInScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        builtInPresetsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, dp(14))
+        }
+        builtInScroll.addView(builtInPresetsContainer)
+        presetsCard.addView(builtInScroll)
+
+        presetsCard.addView(makeCardSectionLabel(tr.customTitle))
+        val customScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        customPresetsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, dp(14))
+        }
+        customScroll.addView(customPresetsContainer)
+        presetsCard.addView(customScroll)
+
+        val btnSavePreset = TextView(this).apply {
+            text = tr.savePresetBtn
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = makeNeonButtonBackground("#7C4DFF", "#00B8D4")
+            setPadding(dp(16), dp(13), dp(16), dp(13))
+            setOnClickListener { showSavePresetDialog() }
+        }
+        presetsCard.addView(btnSavePreset, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = 50 })
+        ).apply { topMargin = dp(4) })
+
+        root.addView(presetsCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(16) })
+
+        // 3. Стеклянная карточка: Параметры физики + тумблер
+        val physicsCard = makeGlassCard()
+        physicsCard.addView(makeCardSectionLabel(tr.physicsCardTitle))
+
+        switchDragThrow = Switch(this).apply {
+            text = tr.dragThrowSwitch
+            textSize = 15f
+            setTextColor(colorTextPrimary)
+            isChecked = safeGetBoolean("enable_drag_throw", true)
+            setPadding(0, dp(10), 0, dp(16))
+            thumbTintList = ColorStateList.valueOf(colorNeonCyan)
+            trackTintList = ColorStateList.valueOf(Color.parseColor("#557C4DFF"))
+            setOnCheckedChangeListener { _, isChecked ->
+                activePresetName = null
+                prefs.edit().putBoolean("enable_drag_throw", isChecked).apply()
+                refreshAllPresetChips()
+            }
+        }
+        physicsCard.addView(switchDragThrow)
+
+        // Разделитель
+        physicsCard.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor("#22FFFFFF"))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                bottomMargin = dp(14)
+            }
+        })
+
+        // Ползунок: Гравитация
+        tvGravityVal = addSliderRow(physicsCard, tr.gravityTitle)
+        seekGravity = SeekBar(this).apply { max = 400; styleNeonSeekBar(this) }
+        physicsCard.addView(seekGravity, sliderParams())
+
+        // Ползунок: Отскок
+        tvBounceVal = addSliderRow(physicsCard, tr.bounceTitle)
+        seekBounce = SeekBar(this).apply { max = 100; styleNeonSeekBar(this) }
+        physicsCard.addView(seekBounce, sliderParams())
+
+        // Ползунок: Среда / Затухание
+        tvDampingVal = addSliderRow(physicsCard, tr.dampingTitle)
+        seekDamping = SeekBar(this).apply { max = 200; styleNeonSeekBar(this) }
+        physicsCard.addView(seekDamping, sliderParams())
+
+        // Ползунок: Порог тряски
+        tvShakeVal = addSliderRow(physicsCard, tr.shakeTitle)
+        seekShake = SeekBar(this).apply { max = 250; styleNeonSeekBar(this) }
+        physicsCard.addView(seekShake, sliderParams(isLast = true))
+
+        root.addView(physicsCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(16) })
+
+        // 4. Кнопка настроек языка внизу (стеклянная)
+        val btnSettingsBottom = TextView(this).apply {
+            text = tr.settingsBtn
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(colorTextPrimary)
+            gravity = Gravity.CENTER
+            background = makeGlassCardBackground().apply { cornerRadius = dp(16).toFloat() }
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setOnClickListener { showLanguageSettingsDialog() }
+        }
+        root.addView(btnSettingsBottom, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
 
         scrollView.addView(root)
         setContentView(scrollView)
 
         setupSeekBars()
         loadCurrentValuesToUI()
-        refreshCustomPresetsUI()
+        refreshAllPresetChips()
+    }
+
+    private fun makeGlassCard(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = makeGlassCardBackground()
+        setPadding(dp(18), dp(18), dp(18), dp(18))
+    }
+
+    private fun makeCardSectionLabel(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 11f
+        typeface = Typeface.DEFAULT_BOLD
+        letterSpacing = 0.08f
+        setTextColor(colorTextSecondary)
+        setPadding(0, 0, 0, dp(8))
+    }
+
+    private fun addSliderRow(parent: LinearLayout, title: String): TextView {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(6))
+        }
+
+        val label = TextView(this).apply {
+            text = title
+            textSize = 15f
+            setTextColor(colorTextPrimary)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val badge = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(colorNeonCyan)
+            background = makeValueBadgeBackground()
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+
+        row.addView(label)
+        row.addView(badge)
+        parent.addView(row)
+        return badge
+    }
+
+    private fun sliderParams(isLast: Boolean = false) = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT
+    ).apply {
+        bottomMargin = if (isLast) dp(4) else dp(16)
+    }
+
+    private fun setupSeekBars() {
+        seekGravity.setOnSeekBarChangeListener(simpleSeekListener { p ->
+            val value = (p - 150) / 10f
+            tvGravityVal.text = "%.1f".format(value)
+            prefs.edit().putFloat("gravity", value).apply()
+            clearActivePreset()
+        })
+
+        seekBounce.setOnSeekBarChangeListener(simpleSeekListener { p ->
+            val value = p / 100f
+            tvBounceVal.text = "%.2f".format(value)
+            prefs.edit().putFloat("bounce", value).apply()
+            clearActivePreset()
+        })
+
+        seekDamping.setOnSeekBarChangeListener(simpleSeekListener { p ->
+            val value = 0.80f + (p / 1000f)
+            tvDampingVal.text = "%.3f".format(value)
+            prefs.edit().putFloat("damping", value).apply()
+            clearActivePreset()
+        })
+
+        seekShake.setOnSeekBarChangeListener(simpleSeekListener { p ->
+            val value = 5.0f + (p / 10f)
+            tvShakeVal.text = "%.1f".format(value)
+            prefs.edit().putFloat("shake_threshold", value).apply()
+            clearActivePreset()
+        })
+    }
+
+    private fun clearActivePreset() {
+        if (activePresetName != null) {
+            activePresetName = null
+            refreshAllPresetChips()
+        }
+    }
+
+    private fun loadCurrentValuesToUI() {
+        val g = safeGetFloat("gravity", 9.8f)
+        val b = safeGetFloat("bounce", 0.60f)
+        val d = safeGetFloat("damping", 0.99f)
+        val s = safeGetFloat("shake_threshold", 15.0f)
+        val dt = safeGetBoolean("enable_drag_throw", true)
+
+        seekGravity.progress = ((g * 10f) + 150).toInt().coerceIn(0, 400)
+        seekBounce.progress = (b * 100f).toInt().coerceIn(0, 100)
+        seekDamping.progress = ((d - 0.80f) * 1000f).toInt().coerceIn(0, 200)
+        seekShake.progress = ((s - 5.0f) * 10f).toInt().coerceIn(0, 250)
+        switchDragThrow.isChecked = dt
+
+        tvGravityVal.text = "%.1f".format(g)
+        tvBounceVal.text = "%.2f".format(b)
+        tvDampingVal.text = "%.3f".format(d)
+        tvShakeVal.text = "%.1f".format(s)
+    }
+
+    private fun applyPreset(preset: PhysicsPreset) {
+        activePresetName = preset.name
+        prefs.edit()
+            .putFloat("gravity", preset.gravity)
+            .putFloat("bounce", preset.bounce)
+            .putFloat("damping", preset.damping)
+            .putFloat("shake_threshold", preset.shake)
+            .putBoolean("enable_drag_throw", preset.dragThrow)
+            .apply()
+
+        loadCurrentValuesToUI()
+        refreshAllPresetChips()
+        Toast.makeText(this, tr.presetApplied.format(preset.name), Toast.LENGTH_SHORT).show()
     }
 
     private fun showLanguageSettingsDialog() {
@@ -526,67 +822,10 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun setupSeekBars() {
-        seekGravity.setOnSeekBarChangeListener(simpleSeekListener { p ->
-            val value = (p - 150) / 10f
-            tvGravity.text = tr.gravityLabel.format(value)
-            prefs.edit().putFloat("gravity", value).apply()
-        })
-
-        seekBounce.setOnSeekBarChangeListener(simpleSeekListener { p ->
-            val value = p / 100f
-            tvBounce.text = tr.bounceLabel.format(value)
-            prefs.edit().putFloat("bounce", value).apply()
-        })
-
-        seekDamping.setOnSeekBarChangeListener(simpleSeekListener { p ->
-            val value = 0.80f + (p / 1000f)
-            tvDamping.text = tr.dampingLabel.format(value)
-            prefs.edit().putFloat("damping", value).apply()
-        })
-
-        seekShake.setOnSeekBarChangeListener(simpleSeekListener { p ->
-            val value = 5.0f + (p / 10f)
-            tvShake.text = tr.shakeLabel.format(value)
-            prefs.edit().putFloat("shake_threshold", value).apply()
-        })
-    }
-
-    private fun loadCurrentValuesToUI() {
-        val g = safeGetFloat("gravity", 9.8f)
-        val b = safeGetFloat("bounce", 0.60f)
-        val d = safeGetFloat("damping", 0.99f)
-        val s = safeGetFloat("shake_threshold", 15.0f)
-        val dt = safeGetBoolean("enable_drag_throw", true)
-
-        seekGravity.progress = ((g * 10f) + 150).toInt().coerceIn(0, 400)
-        seekBounce.progress = (b * 100f).toInt().coerceIn(0, 100)
-        seekDamping.progress = ((d - 0.80f) * 1000f).toInt().coerceIn(0, 200)
-        seekShake.progress = ((s - 5.0f) * 10f).toInt().coerceIn(0, 250)
-        switchDragThrow.isChecked = dt
-
-        tvGravity.text = tr.gravityLabel.format(g)
-        tvBounce.text = tr.bounceLabel.format(b)
-        tvDamping.text = tr.dampingLabel.format(d)
-        tvShake.text = tr.shakeLabel.format(s)
-    }
-
-    private fun applyPreset(preset: PhysicsPreset) {
-        prefs.edit()
-            .putFloat("gravity", preset.gravity)
-            .putFloat("bounce", preset.bounce)
-            .putFloat("damping", preset.damping)
-            .putFloat("shake_threshold", preset.shake)
-            .putBoolean("enable_drag_throw", preset.dragThrow)
-            .apply()
-
-        loadCurrentValuesToUI()
-        Toast.makeText(this, tr.presetApplied.format(preset.name), Toast.LENGTH_SHORT).show()
-    }
-
     private fun showSavePresetDialog() {
         val input = EditText(this).apply {
             hint = tr.presetNameHint
+            setPadding(dp(20), dp(14), dp(20), dp(14))
         }
         AlertDialog.Builder(this)
             .setTitle(tr.newPresetTitle)
@@ -604,7 +843,8 @@ class MainActivity : Activity() {
                         isCustom = true
                     )
                     saveCustomPreset(preset)
-                    refreshCustomPresetsUI()
+                    activePresetName = preset.name
+                    refreshAllPresetChips()
                 }
             }
             .setNegativeButton(tr.cancel, null)
@@ -649,7 +889,8 @@ class MainActivity : Activity() {
         val list = getCustomPresets()
         list.removeAll { it.name == name }
         writeCustomPresets(list)
-        refreshCustomPresetsUI()
+        if (activePresetName == name) activePresetName = null
+        refreshAllPresetChips()
     }
 
     private fun writeCustomPresets(list: List<PhysicsPreset>) {
@@ -667,31 +908,43 @@ class MainActivity : Activity() {
         prefs.edit().putString("custom_presets", arr.toString()).apply()
     }
 
-    private fun refreshCustomPresetsUI() {
+    private fun refreshAllPresetChips() {
+        builtInPresetsContainer.removeAllViews()
+        getBuiltInPresets().forEach { preset ->
+            builtInPresetsContainer.addView(makePresetChip(preset))
+        }
+
         customPresetsContainer.removeAllViews()
         val list = getCustomPresets()
         if (list.isEmpty()) {
             customPresetsContainer.addView(TextView(this).apply {
                 text = tr.noCustomPresets
-                setTextColor(Color.GRAY)
-                setPadding(10, 16, 10, 16)
+                textSize = 13f
+                setTextColor(colorTextSecondary)
+                setPadding(dp(4), dp(8), dp(4), dp(8))
             })
         } else {
             list.forEach { preset ->
-                customPresetsContainer.addView(makePresetButton(preset))
+                customPresetsContainer.addView(makePresetChip(preset))
             }
         }
     }
 
-    private fun makePresetButton(preset: PhysicsPreset): Button {
-        return Button(this).apply {
+    private fun makePresetChip(preset: PhysicsPreset): TextView {
+        val isActive = preset.name == activePresetName
+        return TextView(this).apply {
             text = preset.name
-            setTextColor(Color.WHITE)
-            setBackgroundColor(if (preset.isCustom) Color.parseColor("#1565C0") else Color.parseColor("#333333"))
+            textSize = 14f
+            typeface = if (isActive) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            setTextColor(if (isActive) Color.WHITE else colorTextPrimary)
+            gravity = Gravity.CENTER
+            background = makeChipBackground(isActive, preset.isCustom)
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = 16 }
+            ).apply { rightMargin = dp(10) }
 
             setOnClickListener { applyPreset(preset) }
 
@@ -707,20 +960,6 @@ class MainActivity : Activity() {
                 }
             }
         }
-    }
-
-    private fun makeSectionTitle(title: String): TextView = TextView(this).apply {
-        text = title
-        textSize = 15f
-        setTextColor(Color.LTGRAY)
-        setPadding(0, 24, 0, 12)
-    }
-
-    private fun makeValueLabel(): TextView = TextView(this).apply {
-        textSize = 15f
-        setTextColor(Color.WHITE)
-        gravity = Gravity.START
-        setPadding(0, 24, 0, 8)
     }
 
     private fun simpleSeekListener(onChange: (Int) -> Unit) = object : SeekBar.OnSeekBarChangeListener {
