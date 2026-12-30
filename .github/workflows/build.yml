@@ -15,6 +15,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Extract version from build.gradle.kts
+        id: ver
+        run: |
+          VERSION=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$VERSION" ]; then
+            echo "Could not find versionName in app/build.gradle.kts"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Detected version: v$VERSION"
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -37,20 +48,20 @@ jobs:
             echo "Release APK not found!"
             exit 1
           fi
-          cp "$APK_PATH" out/GravityLauncher-v1.0-release.apk
+          cp "$APK_PATH" "out/GravityLauncher-v${{ steps.ver.outputs.version }}-release.apk"
 
       - name: Upload Release APK to artifact
         uses: actions/upload-artifact@v4
         with:
           name: GravityLauncher-Release
-          path: out/GravityLauncher-v1.0-release.apk
+          path: out/GravityLauncher-v${{ steps.ver.outputs.version }}-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v1.0
+      - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0
-          name: GravityLauncher v1.0
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: GravityLauncher v${{ steps.ver.outputs.version }}
           make_latest: true
           overwrite_files: true
-          files: out/GravityLauncher-v1.0-release.apk
+          files: out/GravityLauncher-v${{ steps.ver.outputs.version }}-release.apk
