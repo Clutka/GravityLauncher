@@ -1,4 +1,4 @@
-package com.clutka.gravitylauncher // <-- ПРОВЕРЬ И ОСТАВЬ СВОЙ PACKAGE ИЗ 1.2
+package com.custom.gravitylauncher
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -59,7 +59,6 @@ class MainActivity : Activity() {
 
             buildUI()
         } catch (e: Throwable) {
-            // Если вдруг что-то упадёт, покажем ошибку на экране вместо вылета
             val errorView = ScrollView(this).apply {
                 setBackgroundColor(Color.BLACK)
                 addView(TextView(this@MainActivity).apply {
@@ -108,7 +107,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "GravityLauncher 1.3"
+            text = "GravityLauncher 1.4"
             textSize = 24f
             setTextColor(Color.WHITE)
             setPadding(0, 0, 0, 30)
