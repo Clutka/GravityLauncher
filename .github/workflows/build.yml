@@ -37,20 +37,20 @@ jobs:
             echo "Release APK not found!"
             exit 1
           fi
-          cp "$APK_PATH" out/GravityLauncher-v1.1-release.apk
+          cp "$APK_PATH" out/GravityLauncher-v1.0-release.apk
 
       - name: Upload Release APK to artifact
         uses: actions/upload-artifact@v4
         with:
           name: GravityLauncher-Release
-          path: out/GravityLauncher-v1.1-release.apk
+          path: out/GravityLauncher-v1.0-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v1.1
+      - name: Publish Release v1.0
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1
-          name: GravityLauncher v1.1
+          tag_name: v1.0
+          name: GravityLauncher v1.0
           make_latest: true
           overwrite_files: true
-          files: out/GravityLauncher-v1.1-release.apk
+          files: out/GravityLauncher-v1.0-release.apk
