@@ -40,6 +40,27 @@ class GravityHook : IXposedHookLoadPackage {
     val sdk = Build.VERSION.SDK_INT; val VIS = View.VISIBLE; val INV = View.INVISIBLE
     val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
+    // Настройки из MainActivity (подхватываются на лету)
+    val xPrefs by lazy { XSharedPreferences("com.custom.gravitylauncher", "gravity_prefs") }
+    @Volatile var pGravScale = 1.0f
+    @Volatile var pBounceScale = 1.0f
+    @Volatile var pShakeSq = 340f
+    @Volatile var pCollide = false
+    @Volatile var pAntiGrav = false
+    @Volatile var pHaptic = true
+
+    fun loadPrefs() = ok {
+        xPrefs.reload()
+        pGravScale = (xPrefs.getInt("gravity", 100).coerceIn(10, 250)) / 100f
+        pBounceScale = (xPrefs.getInt("bounce", 100).coerceIn(0, 180)) / 100f
+        val shVal = xPrefs.getInt("shake", 50).coerceIn(0, 100)
+        // 0% -> 520f (нужно сильно трясти), 50% -> 340f (стандарт), 100% -> 180f (легко срабатывает)
+        pShakeSq = 520f - shVal * 3.4f
+        pCollide = xPrefs.getBoolean("collide", false)
+        pAntiGrav = xPrefs.getBoolean("antigrav", false)
+        pHaptic = xPrefs.getBoolean("haptic", true)
+    }
+
     var homePkg: String? = null
     val homeActs = HashSet<String>()
 
@@ -74,7 +95,7 @@ class GravityHook : IXposedHookLoadPackage {
     fun dec(k: Float, fs: Float): Float { val x = k * fs; return 1f / (1f + x + 0.5f * x * x) }
     fun String.has(s: String) = s.split('|').any { contains(it, true) }
     fun String.end(s: String) = s.split('|').any { endsWith(it) }
-    fun vib(v: View?, c: Int) { v?.performHapticFeedback(c, H.FLAG_IGNORE_VIEW_SETTING) }
+    fun vib(v: View?, c: Int) { if (pHaptic) v?.performHapticFeedback(c, H.FLAG_IGNORE_VIEW_SETTING) }
     fun hide(m: It) { m.v.alpha = 0f; m.v.visibility = INV }
     fun fDead() = fRoot?.let { !it.isAttachedToWindow || it.visibility != VIS || it.alpha < 0.1f } == true
     fun updSys() { locked = km?.isKeyguardLocked == true; screenOn = pm?.isInteractive != false }
@@ -232,7 +253,7 @@ class GravityHook : IXposedHookLoadPackage {
                 else -> { sx = -x; sy = y }
             }
             ax += (sx - ax) * 0.30f; ay += (sy - ay) * 0.30f
-            if (x * x + y * y + z * z > 340f) {
+            if (x * x + y * y + z * z > pShakeSq) {
                 val t = now(); if (t - lHit > 300L) hits = 0; lHit = t; hits++
                 if (hits >= 2 && t - lShk > 1000L && t - focT > 650L) {
                     hits = 0; lShk = t; act?.let { tog(it) }
@@ -324,7 +345,7 @@ class GravityHook : IXposedHookLoadPackage {
         val vw = (v.width * abs(sx)).roundToInt(); val vh = (v.height * abs(sy)).roundToInt()
         if (sdk < 29 || vw <= 0 || vh <= 0) return null
 
-        // 1. Для папок: вырезаем реальный снимок с экрана (PixelCopy) — сохраняет все мини-иконки внутри и блюр на любых прошивках
+        // 1. Для папок: вырезаем реальный снимок с экрана (PixelCopy) — сохраняет все мини-иконки внутри и блюр
         if (isFld && winSnap != null) {
             val crop = runCatching {
                 val x0 = bx.roundToInt().coerceIn(0, winSnap.width - 1)
@@ -357,7 +378,7 @@ class GravityHook : IXposedHookLoadPackage {
             }
         }
 
-        // 2. Для обычных иконок (не папки и не виджеты): рендер в чистый ARGB_8888 Bitmap — 100% фикс перекраски цветов
+        // 2. Для обычных иконок: чистый ARGB_8888 Bitmap — защита от перекраски цветов
         if (!isFld && !isW) {
             val bmp = runCatching {
                 val b = Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
@@ -380,7 +401,7 @@ class GravityHook : IXposedHookLoadPackage {
             }
         }
 
-        // 3. Для виджетов (и как запасной вариант): оригинальный аппаратный RenderNode с отключённым ForceDark
+        // 3. Для виджетов (и запасной вариант): аппаратный RenderNode с выключенным ForceDark
         val n = makeNode(vw, vh, v.alpha, bx, by)
         val rc = n.beginRecording(vw, vh); var done = false
         try {
@@ -428,35 +449,77 @@ class GravityHook : IXposedHookLoadPackage {
                         else sHz(a, curHz)
                     }
                 }
-                val gx = ax * 305f * dt; val gy = ay * 305f * dt; val n = items.size
+                val dir = if (pAntiGrav) -1f else 1f
+                val gx = ax * 305f * pGravScale * dir * dt
+                val gy = ay * 305f * pGravScale * dir * dt
+                val bScale = pBounceScale
+                val n = items.size
+
                 for (i in 0 until n) {
                     val m = items[i]; if (m.v.alpha != 0f || m.v.visibility != INV) hide(m)
                     if (m === drag) continue
                     val dmp = dec(m.ka, fs)
+                    val bnc = (m.bnc * bScale).coerceAtMost(0.92f)
                     m.vx = (m.vx + gx * m.gm) * dmp; m.vy = (m.vy + gy * m.gm) * dmp
                     m.x += m.vx * dt; m.y += m.vy * dt; m.r += m.vr * dt; m.vr *= dec(m.kr, fs)
                     val wx = m.bx + m.x; val wy = m.by + m.y; val mx = (sw - m.w).coerceAtLeast(0f)
                     if (mx <= 0f) { m.x = 0f; m.vx = 0f }
                     else if (wx < 0f) {
                         m.x = -m.bx; val sp = abs(m.vx); hap(sp)
-                        if (sp > 40f) { m.vx = sp * m.bnc; m.vr += m.vy * m.rf } else m.vx = 0f
+                        if (sp > 40f) { m.vx = sp * bnc; m.vr += m.vy * m.rf } else m.vx = 0f
                     } else if (wx > mx) {
                         m.x = mx - m.bx; val sp = abs(m.vx); hap(sp)
-                        if (sp > 40f) { m.vx = -sp * m.bnc; m.vr -= m.vy * m.rf } else m.vx = 0f
+                        if (sp > 40f) { m.vx = -sp * bnc; m.vr -= m.vy * m.rf } else m.vx = 0f
                     }
                     val my = (botB - m.h).coerceAtLeast(topB)
                     if (my <= topB) { m.y = topB - m.by; m.vy = 0f }
                     else if (wy < topB) {
                         m.y = topB - m.by; val sp = abs(m.vy); hap(sp)
-                        if (sp > 40f) { m.vy = sp * m.bnc; m.vr -= m.vx * m.rf * 0.5f } else m.vy = 0f
+                        if (sp > 40f) { m.vy = sp * bnc; m.vr -= m.vx * m.rf * 0.5f } else m.vy = 0f
                     } else if (wy > my) {
                         m.y = my - m.by; val sp = abs(m.vy); hap(sp)
-                        m.vy = if (sp > 40f) -sp * m.bnc else 0f
+                        m.vy = if (sp > 40f) -sp * bnc else 0f
                         m.vx *= dec(m.kf, fs)
                         m.vr += (m.vx * m.rf * 1.2f - m.vr) * (0.25f * fs).coerceAtMost(1f)
                     }
+                }
+
+                // Опциональные столкновения иконок (включаются в приложении)
+                if (pCollide && n > 1) {
+                    for (i in 0 until n) {
+                        val a = items[i]
+                        for (j in i + 1 until n) {
+                            val b = items[j]
+                            val axc = a.bx + a.x + a.w * 0.5f
+                            val ayc = a.by + a.y + a.h * 0.5f
+                            val bxc = b.bx + b.x + b.w * 0.5f
+                            val byc = b.by + b.y + b.h * 0.5f
+                            val dx = bxc - axc
+                            val dy = byc - ayc
+                            val minDist = (min(a.w, a.h) + min(b.w, b.h)) * 0.44f
+                            val dist = hypot(dx, dy)
+                            if (dist > 0.001f && dist < minDist) {
+                                val overlap = (minDist - dist) * 0.5f
+                                val nx = dx / dist; val ny = dy / dist
+                                if (a !== drag) { a.x -= nx * overlap; a.y -= ny * overlap }
+                                if (b !== drag) { b.x += nx * overlap; b.y += ny * overlap }
+                                val rvx = b.vx - a.vx; val rvy = b.vy - a.vy
+                                val vn = rvx * nx + rvy * ny
+                                if (vn < 0f) {
+                                    val imp = -(1f + (0.45f * bScale).coerceAtMost(0.85f)) * vn * 0.5f
+                                    if (a !== drag) { a.vx -= imp * nx; a.vy -= imp * ny }
+                                    if (b !== drag) { b.vx += imp * nx; b.vy += imp * ny }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for (i in 0 until n) {
+                    val m = items[i]
                     m.nd.translationX = m.bx + m.x; m.nd.translationY = m.by + m.y; m.nd.rotationZ = m.r
                 }
+
                 mVel?.let { ok { it.invoke(o, velObj) } }; o.invalidate(); ch.postFrameCallback(this)
             } catch (_: Throwable) { run = false }
         }
@@ -467,6 +530,7 @@ class GravityHook : IXposedHookLoadPackage {
 
     fun sync(a: Activity) {
         if (desk()) {
+            loadPrefs()
             updRot(a)
             if (!reg) {
                 reg = regSensor()
@@ -484,6 +548,7 @@ class GravityHook : IXposedHookLoadPackage {
 
     fun onActResume(a: Activity) {
         if (!isL(a)) return
+        loadPrefs()
         val wp = pau; val prev = act
         act = a; pau = false
         if (wp || prev !== a || a.hasWindowFocus()) focT = now()
@@ -533,6 +598,7 @@ class GravityHook : IXposedHookLoadPackage {
 
     override fun handleLoadPackage(lp: XC_LoadPackage.LoadPackageParam) {
         if (lp.packageName in SKIP_PKGS) return
+        loadPrefs()
         log("loaded in ${lp.packageName} (sdk=$sdk)")
         fun hkI(m: String, f: (Activity) -> Unit) = ok {
             XH.findAndHookMethod(Instrumentation::class.java, m, Activity::class.java, object : XC_MethodHook() {
@@ -571,6 +637,7 @@ class GravityHook : IXposedHookLoadPackage {
 
     fun tog(a: Activity) = a.runOnUiThread {
         ok {
+            loadPrefs()
             updSys()
             if (act !== a || !desk() || now() - focT < 650L || busy) return@ok
             if (on) { vib(a.window?.decorView, H.LONG_PRESS); reset(true) }
