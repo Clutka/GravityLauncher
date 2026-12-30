@@ -344,6 +344,10 @@ class GravityHook : IXposedHookLoadPackage {
             isActive = false
             for (b in bodies) {
                 b.originalView.visibility = View.VISIBLE
+                try {
+                    b.renderNode.discardDisplayList()
+                } catch (_: Throwable) {
+                }
             }
             bodies.clear()
             removeOverlay()
@@ -359,8 +363,61 @@ class GravityHook : IXposedHookLoadPackage {
         private fun getGravityX(): Float = gx
         private fun getGravityY(): Float = gy
 
+        private fun shouldUseHardwareNode(view: View): Boolean {
+            if (view is AppWidgetHostView || view is ViewGroup) return true
+            val cls = view.javaClass.name.lowercase()
+            return cls.contains("folder") || cls.contains("widget")
+        }
+
+        private fun hasVisiblePixels(bmp: Bitmap): Boolean {
+            val w = bmp.width
+            val h = bmp.height
+            val stepX = max(1, w / 8)
+            val stepY = max(1, h / 8)
+            var opaqueCount = 0
+            var y = stepY / 2
+            while (y < h) {
+                var x = stepX / 2
+                while (x < w) {
+                    if (Color.alpha(bmp.getPixel(x, y)) > 20) {
+                        opaqueCount++
+                        if (opaqueCount >= 4) return true
+                    }
+                    x += stepX
+                }
+                y += stepY
+            }
+            return false
+        }
+
+        private fun captureHardwareNode(view: View, w: Int, h: Int): RenderNode? {
+            return try {
+                val node = RenderNode("gravity_hw_${view.id}")
+                node.setPosition(0, 0, w, h)
+                node.isForceDarkAllowed = false
+                node.setUseCompositingLayer(true, null)
+                val canvas = node.beginRecording(w, h)
+                val save = canvas.save()
+                try {
+                    view.draw(canvas)
+                } finally {
+                    canvas.restoreToCount(save)
+                    node.endRecording()
+                }
+                node
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
         private fun captureRenderNode(view: View, w: Int, h: Int): RenderNode? {
-            // Рендерим в чистый ARGB_8888 Bitmap — исключает перекраску от Force Dark / темы
+            // Папки, виджеты и составные ViewGroup на всех прошивках (OxygenOS, HyperOS,
+            // One UI, Pixel) часто используют HARDWARE-слои и блюр — снимаем через RenderNode.
+            if (shouldUseHardwareNode(view)) {
+                return captureHardwareNode(view, w, h)
+            }
+
+            // Для одиночных иконок — чистый ARGB_8888 Bitmap (100% защита от перекраски Force Dark)
             val bitmap: Bitmap? = try {
                 val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 bmp.eraseColor(Color.TRANSPARENT)
@@ -371,7 +428,7 @@ class GravityHook : IXposedHookLoadPackage {
                 } finally {
                     swCanvas.restoreToCount(save)
                 }
-                bmp
+                if (hasVisiblePixels(bmp)) bmp else null
             } catch (_: Throwable) {
                 null
             }
@@ -389,27 +446,11 @@ class GravityHook : IXposedHookLoadPackage {
                     }
                     node
                 } catch (_: Throwable) {
-                    null
+                    captureHardwareNode(view, w, h)
                 }
             }
 
-            // Запасной вариант для виджетов с HARDWARE-битмапами
-            return try {
-                val node = RenderNode("gravity_hw_${view.id}")
-                node.setPosition(0, 0, w, h)
-                node.isForceDarkAllowed = false
-                val canvas = node.beginRecording(w, h)
-                val save = canvas.save()
-                try {
-                    view.draw(canvas)
-                } finally {
-                    canvas.restoreToCount(save)
-                    node.endRecording()
-                }
-                node
-            } catch (_: Throwable) {
-                null
-            }
+            return captureHardwareNode(view, w, h)
         }
 
         private fun collectTargetViews(root: ViewGroup, screenW: Int, screenH: Int): List<View> {
@@ -437,7 +478,6 @@ class GravityHook : IXposedHookLoadPackage {
                     cls.contains("itemview")
                 ) return true
 
-                // Универсально для AOSP / Pixel / OxygenOS / Nova / Lawnchair: TextView с иконкой
                 if (v is TextView) {
                     val drawables = v.compoundDrawablesRelative
                     val legacy = v.compoundDrawables
@@ -454,9 +494,9 @@ class GravityHook : IXposedHookLoadPackage {
                 if (v.width > screenW * 0.96f && v.height > screenH * 0.78f) return false
                 val loc = IntArray(2)
                 v.getLocationOnScreen(loc)
-                val right = loc[0] + v.width
-                val bottom = loc[1] + v.height
-                return right > 0 && bottom > 0 && loc[0] < screenW && loc[1] < screenH
+                val centerX = loc[0] + v.width * 0.5f
+                val centerY = loc[1] + v.height * 0.5f
+                return centerX >= 0f && centerX <= screenW && centerY >= 0f && centerY <= screenH
             }
 
             fun walk(v: View) {
@@ -480,7 +520,6 @@ class GravityHook : IXposedHookLoadPackage {
                     val count = v.childCount
                     if (count == 0) return
 
-                    // Компактный кликабельный контейнер (иконка + подпись в кастомных лаунчерах)
                     if ((v.isClickable || v.hasOnClickListeners()) &&
                         v.width <= screenW * 0.36f &&
                         v.height <= screenH * 0.25f &&
